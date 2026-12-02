@@ -1,0 +1,97 @@
+name: Square catalog sync (scheduled reconciliation + alerts)
+
+# Backup scheduler and alerting for the Square -> storefront sync.
+# The primary schedule is the hosting cron (api/cli/square-catalog-sync.php);
+# this workflow also triggers a reconciliation and opens a GitHub issue
+# (which emails repository watchers) when the sync is failing or stale.
+#
+# Enable after deployment by setting repository variable
+#   SQUARE_SYNC_MONITOR_ENABLED = true
+# and repository secret
+#   SQUARE_SYNC_TOKEN = the server's COMMERCE_<APP>_SYNC_TOKEN
+# GitHub pauses scheduled workflows after 60 days without repository
+# activity; the hosting cron does not have that limitation.
+
+on:
+  schedule:
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+    inputs:
+      allow_mass_removal:
+        description: "Confirm a large intentional catalog cleanup (1 = yes)"
+        required: false
+        default: "0"
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: square-sync
+  cancel-in-progress: false
+
+env:
+  API_ROOT: https://smashpro.app/api/v1/index.php
+  APP_SLUG: deeper-than-skin
+  ALERT_LABEL: square-sync-alert
+
+jobs:
+  reconcile:
+    if: vars.SQUARE_SYNC_MONITOR_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Trigger reconciliation
+        id: sync
+        env:
+          SYNC_TOKEN: ${{ secrets.SQUARE_SYNC_TOKEN }}
+          ALLOW_MASS_REMOVAL: ${{ github.event.inputs.allow_mass_removal || '0' }}
+        run: |
+          set +e
+          code=$(curl -sS -o sync.json -w '%{http_code}' --max-time 300 --retry 2 --retry-delay 20 \
+            -X POST -H "X-Sync-Token: ${SYNC_TOKEN}" \
+            "${API_ROOT}?path=admin/commerce/sync&app_slug=${APP_SLUG}&trigger=schedule&allow_mass_removal=${ALLOW_MASS_REMOVAL}")
+          echo "http=$code" >> "$GITHUB_OUTPUT"
+          # Print the summary without secrets or customer data (catalog stats only).
+          jq '{status, run_id, error, stats: (.stats // {} | del(.warnings))}' sync.json 2>/dev/null || head -c 500 sync.json
+          exit 0
+
+      - name: Check sync health
+        id: health
+        run: |
+          set +e
+          curl -sS -o status.json --max-time 30 --retry 2 "${API_ROOT}?path=public/commerce/sync-status&app_slug=${APP_SLUG}"
+          health=$(jq -r '.health // "unreachable"' status.json 2>/dev/null || echo unreachable)
+          echo "health=$health" >> "$GITHUB_OUTPUT"
+          cat status.json || true
+
+      - name: Open or update alert issue
+        if: steps.sync.outputs.http != '200' || !contains(fromJSON('["healthy","degraded"]'), steps.health.outputs.health)
+        uses: actions/github-script@v7
+        env:
+          HTTP: ${{ steps.sync.outputs.http }}
+          HEALTH: ${{ steps.health.outputs.health }}
+        with:
+          script: |
+            const label = process.env.ALERT_LABEL;
+            await github.rest.issues.createLabel({ ...context.repo, name: label, color: "d93f0b" }).catch(() => {});
+            const { data: open } = await github.rest.issues.listForRepo({ ...context.repo, state: "open", labels: label });
+            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const body = `Square catalog sync needs attention.\n\n- Sync HTTP status: \`${process.env.HTTP}\`\n- Health: \`${process.env.HEALTH}\`\n- Run: ${run}\n\nSee docs/operations/square-sync-runbook.md ("Troubleshooting").`;
+            if (open.length) {
+              await github.rest.issues.createComment({ ...context.repo, issue_number: open[0].number, body });
+            } else {
+              await github.rest.issues.create({ ...context.repo, title: "Square catalog sync alert", labels: [label], body });
+            }
+            core.setFailed(`Sync unhealthy: http=${process.env.HTTP} health=${process.env.HEALTH}`);
+
+      - name: Close alert when healthy again
+        if: steps.sync.outputs.http == '200' && contains(fromJSON('["healthy","degraded"]'), steps.health.outputs.health)
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { data: open } = await github.rest.issues.listForRepo({ ...context.repo, state: "open", labels: process.env.ALERT_LABEL });
+            for (const issue of open) {
+              await github.rest.issues.createComment({ ...context.repo, issue_number: issue.number, body: "Sync is healthy again. Closing automatically." });
+              await github.rest.issues.update({ ...context.repo, issue_number: issue.number, state: "closed" });
+            }

@@ -18,4 +18,14 @@ import BaseLayout from "../layouts/BaseLayout.astro";
       </div>
     </div>
   </main>
+  <script is:inline>
+    // Products created in Square after the last site build have no
+    // pre-rendered page yet; load them live instead of showing "not found".
+    (function () {
+      var m = window.location.pathname.match(/^\/product\/([A-Za-z0-9_-]+)\/?$/);
+      if (m && m[1] !== "view") {
+        window.location.replace("/product/view/?id=" + encodeURIComponent(m[1]));
+      }
+    })();
+  </script>
 </BaseLayout>
