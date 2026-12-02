@@ -3,6 +3,10 @@ name: Deploy Astro to GitHub Pages
 on:
   push:
     branches: [main]
+  # Daily rebuild so pages for products and categories created in Square are
+  # pre-rendered (they already work immediately via /product/view/).
+  schedule:
+    - cron: "17 9 * * *"
   workflow_dispatch:
 
 permissions:
@@ -33,6 +37,9 @@ jobs:
         env:
           PUBLIC_COMMERCE_API_BASE: ${{ secrets.PUBLIC_COMMERCE_API_BASE }}
           PUBLIC_COMMERCE_APP_SLUG: ${{ secrets.PUBLIC_COMMERCE_APP_SLUG }}
+          # Fail instead of deploying a site without product pages when the
+          # catalog API is unreachable; the previous deploy stays live.
+          CATALOG_BUILD_STRICT: "1"
         run: npm run build
 
       - name: Upload artifact

@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [dev, "claude/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.2"
+          extensions: pdo, pdo_sqlite, curl, mbstring
+          coverage: none
+
+      - name: PHP syntax check (all API files)
+        run: find api -name '*.php' -print0 | xargs -0 -n1 php -l > /dev/null
+
+      - name: Sync + reconciliation tests (synthetic data)
+        run: php tests/php/run.php
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        env:
+          PUBLIC_COMMERCE_API_BASE: ${{ secrets.PUBLIC_COMMERCE_API_BASE }}
+          PUBLIC_COMMERCE_APP_SLUG: ${{ secrets.PUBLIC_COMMERCE_APP_SLUG }}
+        run: npm run build
+
+      - name: Install Chromium for browser tests
+        run: npx playwright install --with-deps chromium
+
+      - name: Browser tests (mocked API, synthetic data)
+        run: npm run test:e2e
+
+      - name: Dependency audit (report only)
+        run: npm audit --omit=dev || true
