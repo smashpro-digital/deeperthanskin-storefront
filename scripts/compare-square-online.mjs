@@ -77,7 +77,7 @@ async function squareOnlineCatalog() {
     .catch(() => []);
   const cardNames = await page
     .$$eval('[class*="product"] h3, [class*="product"] [class*="title"], [class*="product-card"] p, a[href*="/product/"]', (els) =>
-      [...new Set(els.map((e) => e.textContent.trim()).filter((t) => t && t.length < 120))],
+      [...new Set(els.map((e) => e.textContent.trim().split(/\n/)[0].trim()).filter((t) => t && t.length < 120))],
     )
     .catch(() => []);
   const countText = await page.evaluate(() => (document.body.innerText.match(/(\d+)\s+(items|products|results)/i) || [])[0] || "");
@@ -92,7 +92,7 @@ async function squareOnlineCatalog() {
         await page.waitForTimeout(500);
       }
       perCategory[c.text] = await page.$$eval('a[href*="/product/"]', (as) =>
-        [...new Set(as.map((a) => a.textContent.trim()).filter(Boolean))],
+        [...new Set(as.map((a) => a.textContent.trim().split(/\n/)[0].trim()).filter(Boolean))],
       );
     } catch (e) {
       perCategory[c.text] = [`(error: ${String(e).slice(0, 80)})`];
@@ -127,7 +127,7 @@ const sf = await storefrontCatalog();
 
 // Union of names Square Online exposes (API data + rendered cards + category pages).
 const squareNames = new Map(sq.fromApi);
-for (const n of sq.cardNames) if (!squareNames.has(norm(n))) squareNames.set(norm(n), { name: n, categories: [], source: "card" });
+if (sq.fromApi.size === 0) for (const n of sq.cardNames) if (!squareNames.has(norm(n))) squareNames.set(norm(n), { name: n, categories: [], source: "card" });
 for (const [cat, names] of Object.entries(sq.perCategory)) {
   for (const n of names) {
     const k = norm(n);
