@@ -69,10 +69,30 @@ async function main() {
 
   // ---------- Booking page ----------
   try {
-    const r = await get(BOOKING);
+    const r = await get(BOOKING, { headers: { "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36", Accept: "text/html" } });
     record("critical", "Square Appointments booking page reachable", r.status === 200, `HTTP ${r.status}`);
   } catch (e) {
     record("critical", "booking page", false, String(e));
+  }
+
+  // Booking diagnostics: status, final URL and page title for likely
+  // Square Online / Square Appointments addresses (all public pages).
+  const UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36";
+  for (const u of [
+    BOOKING,
+    BOOKING + "/",
+    "https://deeper-than-skin-llc.square.site/",
+    "https://deeper-than-skin-llc.square.site/s/appointments",
+    "https://deeper-than-skin-llc.square.site/s/shop",
+  ]) {
+    try {
+      const r = await get(u, { headers: { "User-Agent": UA, Accept: "text/html" } });
+      const title = (r.text.match(/<title[^>]*>([^<]*)<\/title>/i) || [])[1] || "";
+      const bookLinks = [...new Set([...r.text.matchAll(/https:\/\/(?:app\.)?squareup\.com\/appointments\/[^"'\s<>]+/g)].map((m) => m[0]))].slice(0, 5);
+      record("info", `booking probe ${u}`, r.status === 200, `HTTP ${r.status} final=${r.url} title="${title.trim().slice(0, 80)}" appointment_links=${bookLinks.join(" ")}`);
+    } catch (e) {
+      record("info", `booking probe ${u}`, false, String(e));
+    }
   }
 
   // ---------- Commerce API (read-only) ----------
