@@ -353,3 +353,26 @@ test("webhook signature: valid accepted, tampered body / wrong URL / missing key
   assert_true(!SquareWebhookVerifier::isValid("", $url, $body, $sig), "missing key fails closed");
   assert_true(!SquareWebhookVerifier::isValid($key, $url, $body, ""), "missing header");
 });
+
+test("category page regression (issue #23 screenshot): new items added to an existing category all appear", function () {
+  $pdo = make_db(); $sq = new FakeSquare();
+  $sq->putCategory("CAT_SEAMOSS", "Sea Moss Gel");
+  $sq->putItem("ITEM_SM_OLD", "Sea Moss Gel", [["id" => "VAR_SM_OLD", "price" => 3000]], ["categories" => ["CAT_SEAMOSS"]]);
+  [$runner] = make_runner($pdo, $sq);
+  $runner->fullSync("test"); // mirror holds one product, like production
+
+  // Owner later adds the collection in Square; the old site never re-synced.
+  foreach (["CROWN" => "Crimson Crown", "SAPPHIRE" => "Sapphire Sovereign", "ROYAL" => "Royal Immunity"] as $k => $name) {
+    $sq->putItem("ITEM_SM_$k", "$name Sea Moss Gel", [["id" => "VAR_SM_$k", "price" => 3000]], ["categories" => ["CAT_SEAMOSS"]]);
+  }
+  // One item categorized only through its reporting category.
+  $sq->putItem("ITEM_SM_OCEAN", "Ocean Dominion Sea Moss Gel", [["id" => "VAR_SM_OCEAN", "price" => 3000]]);
+  $sq->objects["ITEM_SM_OCEAN"]["item_data"]["reporting_category"] = ["id" => "CAT_SEAMOSS"];
+
+  $runner->fullSync("schedule");
+  $linked = col($pdo, "
+    SELECT p.square_item_id FROM spd_square_products p
+    JOIN spd_square_product_categories pc ON pc.square_item_id = p.square_item_id AND pc.app_slug = p.app_slug
+    WHERE pc.square_category_id = 'CAT_SEAMOSS' AND p.is_active = 1 AND p.is_deleted = 0 ORDER BY p.square_item_id");
+  assert_same(["ITEM_SM_CROWN", "ITEM_SM_OCEAN", "ITEM_SM_OLD", "ITEM_SM_ROYAL", "ITEM_SM_SAPPHIRE"], $linked);
+});

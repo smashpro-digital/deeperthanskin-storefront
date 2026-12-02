@@ -74,6 +74,10 @@ final class CatalogMapper
     }
     $legacyCid = trim((string)($data["category_id"] ?? ""));
     if ($legacyCid !== "" && !in_array($legacyCid, $categoryIds, true)) $categoryIds[] = $legacyCid;
+    // Items categorized only through the reporting category still belong on
+    // that category page.
+    $reportingCid = trim((string)($data["reporting_category"]["id"] ?? ""));
+    if ($reportingCid !== "" && !in_array($reportingCid, $categoryIds, true)) $categoryIds[] = $reportingCid;
 
     $imageIds = [];
     foreach ((is_array($data["image_ids"] ?? null) ? $data["image_ids"] : []) as $iid) {
