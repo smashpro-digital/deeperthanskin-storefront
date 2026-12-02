@@ -40,6 +40,10 @@ const api = (path, params = {}) => {
   return u.toString();
 };
 
+// Square answers this path with "404 - Page Not Found" (verified 2026-12-02).
+const DEAD_BOOKING = /square\.site\/appointments\/?$/i;
+const bookingTargets = new Set();
+
 async function main() {
   // ---------- Storefront (GitHub Pages) ----------
   for (const path of ["/", "/shop/", "/category/sea-moss-gel/", "/detox-experience/", "/services/", "/product/view/"]) {
@@ -49,12 +53,13 @@ async function main() {
       if (path === "/product/view/") {
         record("critical", "runtime product page deployed", r.status === 200 && r.text.includes('data-id="view"'), "");
       }
-      if (path === "/detox-experience/" || path === "/") {
-        const links = [...r.text.matchAll(/href="([^"]*square[^"]*)"/g)].map((m) => m[1]);
-        const booking = links.filter((h) => /appointments|book/i.test(h));
-        if (path === "/detox-experience/") {
-          record("critical", `booking link on ${path}`, booking.length > 0 && booking.every((h) => h.startsWith("https://deeper-than-skin-llc.square.site")), booking.slice(0, 3).join(", "));
-        }
+      if (["/", "/detox-experience/", "/services/"].includes(path)) {
+        const links = [...r.text.matchAll(/href="([^"]*square[^"]*)"/g)].map((m) => m[1].replace(/&amp;/g, "&"));
+        const booking = [...new Set(links.filter((h) => /appointments|book/i.test(h)))];
+        for (const h of booking) bookingTargets.add(h);
+        const dead = booking.filter((h) => DEAD_BOOKING.test(h));
+        record("critical", `booking links on ${path} avoid the dead /appointments URL`,
+          booking.length > 0 && dead.length === 0, booking.slice(0, 3).join(", ") || "no booking link found");
       }
     } catch (e) {
       record("critical", `site ${path}`, false, String(e));
@@ -69,8 +74,11 @@ async function main() {
 
   // ---------- Booking page ----------
   try {
-    const r = await get(BOOKING, { headers: { "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36", Accept: "text/html" } });
-    record("critical", "Square Appointments booking page reachable", r.status === 200, `HTTP ${r.status}`);
+    // Check the destinations the deployed buttons actually use, plus the expected live URL.
+    for (const target of new Set([...bookingTargets, BOOKING])) {
+      const r = await get(target, { headers: { "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36", Accept: "text/html" } });
+      record("critical", `booking destination reachable: ${target}`, r.status === 200, `HTTP ${r.status}`);
+    }
   } catch (e) {
     record("critical", "booking page", false, String(e));
   }
@@ -142,8 +150,10 @@ async function main() {
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify({ cart: [] }),
     });
-    const controlled = r.status >= 400 && r.status < 500 && r.json && r.json.ok === false;
-    record("critical", "checkout endpoint rejects an empty cart with a controlled error", controlled, `HTTP ${r.status}`);
+    // Only the route's own empty-cart validation counts; 400 "Unknown app_slug"
+    // or 405 would mean broken routing or configuration.
+    const controlled = r.status === 400 && r.json?.ok === false && r.json?.error === "cart is required";
+    record("critical", "checkout endpoint rejects an empty cart with its validation error", controlled, `HTTP ${r.status} error=${JSON.stringify(r.json?.error ?? null)}`);
   } catch (e) {
     record("critical", "checkout endpoint", false, String(e));
   }
