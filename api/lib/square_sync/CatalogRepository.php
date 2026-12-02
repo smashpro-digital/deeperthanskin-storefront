@@ -421,7 +421,7 @@ final class CatalogRepository
    * Applies an inventory count for a variation (from batch-retrieve or webhook).
    * Returns the number of rows updated (0 when the variation is unknown).
    */
-  public function applyInventoryCount(string $app, string $variationId, ?float $quantity, string $state = "IN_STOCK"): int
+  public function applyInventoryCount(string $app, string $variationId, ?float $quantity, ?string $locationId = null): int
   {
     $stmt = $this->pdo->prepare("
       SELECT id, track_inventory, raw_json FROM spd_square_product_variations
@@ -434,6 +434,8 @@ final class CatalogRepository
       $overrideSoldOut = false;
       $raw = json_decode((string)($r["raw_json"] ?? ""), true);
       foreach ((array)($raw["item_variation_data"]["location_overrides"] ?? []) as $o) {
+        // Only the storefront's location counts; sold out elsewhere is irrelevant.
+        if ($locationId !== null && $locationId !== "" && ($o["location_id"] ?? null) !== $locationId) continue;
         if (!empty($o["sold_out"])) $overrideSoldOut = true;
       }
       $soldOut = $overrideSoldOut || ((int)$r["track_inventory"] === 1 && $quantity !== null && $quantity <= 0);

@@ -347,10 +347,17 @@ function square_category_fallback_rows(array $cfg, array $objects): array {
     }
   }
 
+  require_once __DIR__ . "/../../lib/square_sync/CatalogMapper.php";
+  $fallbackLocation = trim((string)($cfg["square_location_id"] ?? ""));
+
   $rows = [];
   foreach ($objects as $obj) {
     if (!is_array($obj)) continue;
-    if (!empty($obj["is_deleted"]) || !empty($obj["is_archived"])) continue;
+    // Same visibility rules as the sync (archived flag lives in item_data,
+    // location availability, priced variation), so the live fallback never
+    // shows products the sync deliberately hid.
+    $mapped = CatalogMapper::mapItem($obj, $fallbackLocation !== "" ? $fallbackLocation : null);
+    if ($mapped === null || !$mapped["is_visible"]) continue;
 
     $itemId = trim((string)($obj["id"] ?? ""));
     $item = $obj["item_data"] ?? null;

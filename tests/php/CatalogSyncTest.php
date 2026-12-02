@@ -400,3 +400,33 @@ test("diagnostics: visible items with no category are counted", function () {
   $res = $runner->fullSync("test");
   assert_same(1, $res["stats"]["items_without_category"]);
 });
+
+test("sold-out override at another location does not mark the storefront variation sold out", function () {
+  $pdo = make_db(); $sq = new FakeSquare();
+  $sq->putItem("ITEM_MULTI", "Multi-location Juice", [["id" => "VAR_MULTI", "price" => 800, "track" => true]]);
+  $sq->objects["ITEM_MULTI"]["item_data"]["variations"][0]["item_variation_data"]["location_overrides"] = [
+    ["location_id" => "MARKET_POPUP", "sold_out" => true],
+  ];
+  $sq->inventory["VAR_MULTI"] = 7;
+  [$runner] = make_runner($pdo, $sq);
+  $runner->fullSync("test");
+  assert_same(0, (int)variations($pdo, "ITEM_MULTI")[0]["sold_out"], "full sync");
+
+  $runner->handleEvent(["type" => "inventory.count.updated", "data" => ["object" => ["inventory_counts" => [
+    ["catalog_object_id" => "VAR_MULTI", "location_id" => LOC, "state" => "IN_STOCK", "quantity" => "6"],
+  ]]]]);
+  assert_same(0, (int)variations($pdo, "ITEM_MULTI")[0]["sold_out"], "inventory webhook");
+});
+
+test("visibility rules used by the live category fallback hide archived and off-location items", function () {
+  $sq = new FakeSquare();
+  $sq->putItem("ITEM_ARCH", "Archived", [["id" => "VAR_A", "price" => 100]], ["archived" => true]);
+  $sq->putItem("ITEM_ELSE", "Elsewhere", [["id" => "VAR_E", "price" => 100]], ["all_locations" => false, "location_ids" => ["OTHER"]]);
+  $sq->putItem("ITEM_OK", "Visible", [["id" => "VAR_OK", "price" => 100]]);
+  $visible = [];
+  foreach (["ITEM_ARCH", "ITEM_ELSE", "ITEM_OK"] as $id) {
+    $m = CatalogMapper::mapItem($sq->objects[$id], LOC);
+    if ($m && $m["is_visible"]) $visible[] = $id;
+  }
+  assert_same(["ITEM_OK"], $visible);
+});

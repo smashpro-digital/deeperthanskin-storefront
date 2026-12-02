@@ -276,7 +276,7 @@ final class CatalogSyncRunner
       } while ($cursor !== null && ++$pages < 50);
 
       foreach ($quantities as $vid => $q) {
-        $applied += $this->repo->applyInventoryCount($this->app, (string)$vid, $q);
+        $applied += $this->repo->applyInventoryCount($this->app, (string)$vid, $q, $this->locationId);
       }
     }
     return $applied;
@@ -300,7 +300,7 @@ final class CatalogSyncRunner
         foreach ((array)$counts as $c) {
           if (!is_array($c) || ($c["state"] ?? "") !== "IN_STOCK") continue;
           if ($this->locationId !== null && ($c["location_id"] ?? null) !== $this->locationId) continue;
-          $applied += $this->repo->applyInventoryCount($this->app, (string)($c["catalog_object_id"] ?? ""), (float)($c["quantity"] ?? 0));
+          $applied += $this->repo->applyInventoryCount($this->app, (string)($c["catalog_object_id"] ?? ""), (float)($c["quantity"] ?? 0), $this->locationId);
         }
         return ["status" => "success", "inventory_counts_applied" => $applied];
 
