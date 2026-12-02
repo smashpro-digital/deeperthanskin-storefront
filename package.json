@@ -11,12 +11,15 @@
     "deploy:api-routes": "C:\\msys64\\usr\\bin\\bash.exe scripts/deploy-api-routes.sh",
     "deploy:api": "C:\\msys64\\usr\\bin\\bash.exe scripts/deploy-api.sh",
     "test:php": "php tests/php/run.php",
-    "test:e2e": "node --test --test-concurrency=1 tests/e2e/",
+    "test:e2e": "node --test --test-concurrency=1 tests/e2e/storefront.e2e.mjs",
     "test": "npm run test:php && npm run build && npm run test:e2e"
   },
   "dependencies": {
     "aos": "^2.3.4",
     "astro": "^5.17.1",
     "swiper": "^12.1.0"
+  },
+  "devDependencies": {
+    "playwright": "1.63.0"
   }
 }
