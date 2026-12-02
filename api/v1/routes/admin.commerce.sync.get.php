@@ -2,227 +2,72 @@
 declare(strict_types=1);
 
 /**
- * GET /api/v1/index.php?path=admin/commerce/sync&app_slug=deeper-than-skin&token=YOUR_SYNC_TOKEN
+ * GET|POST /api/v1/index.php?path=admin/commerce/sync&app_slug=deeper-than-skin
+ * Header:   X-Sync-Token: <COMMERCE_<APP>_SYNC_TOKEN>
  *
- * Master sync endpoint for DB-backed storefront mirror.
- * Calls the public sync-capable endpoints internally so one cron job can keep
- * categories, products, and services warm in the database.
+ * Runs a full Square -> storefront catalog reconciliation (products,
+ * variations, prices, images, categories, inventory, archived and deleted
+ * items) and returns the run summary.
  *
- * FULL DROP-IN
+ * Callers: the scheduled reconciliation (hosting cron or GitHub Actions)
+ * and SmashPro staff as the manual fallback. Fails closed when no sync
+ * token is configured. `token` in the query string is still accepted for
+ * older cron entries, but the header keeps it out of access logs.
+ *
+ * Optional:
+ *   trigger=schedule|manual       recorded in sync history (default manual)
+ *   allow_mass_removal=1          confirm a large intentional catalog cleanup
+ *   services=1                    also refresh the services mirror (legacy step)
+ *
+ * Responses: 200 success / warning / skipped_locked, 502 failed, 401, 503.
  */
 
 require_once __DIR__ . "/../../bootstrap/bootstrap.php";
 require_once __DIR__ . "/../../bootstrap/commerce_tenant.php";
+require_once __DIR__ . "/../../lib/square_sync/factory.php";
 
-if (!headers_sent()) {
-  header("Content-Type: application/json; charset=utf-8");
+$method = strtoupper((string)($_SERVER["REQUEST_METHOD"] ?? "GET"));
+if (!in_array($method, ["GET", "POST"], true)) {
+  fail_json("Method Not Allowed", 405, ["path" => "/admin/commerce/sync"]);
 }
 
-/* -------------------------------
-   Helpers
--------------------------------- */
-function sync_safe_json_decode(?string $body): ?array {
-  if (!is_string($body) || trim($body) === '') return null;
-
-  try {
-    $json = json_decode($body, true, 512, JSON_THROW_ON_ERROR);
-    return is_array($json) ? $json : null;
-  } catch (Throwable $e) {
-    return null;
-  }
-}
-
-function sync_http_get_json(string $url, int $timeout = 60): array {
-  $headers = [];
-  $statusCode = 0;
-  $body = null;
-  $error = null;
-
-  $context = stream_context_create([
-    'http' => [
-      'method' => 'GET',
-      'timeout' => $timeout,
-      'ignore_errors' => true,
-      'header' => implode("\r\n", [
-        'Accept: application/json',
-        'User-Agent: SmashPro-CommerceSync/1.0',
-        'Connection: close',
-      ]),
-    ],
-  ]);
-
-  try {
-    $body = @file_get_contents($url, false, $context);
-    if ($body === false) {
-      $body = null;
-      $lastError = error_get_last();
-      $error = is_array($lastError) ? (string)($lastError['message'] ?? 'Request failed') : 'Request failed';
-    }
-  } catch (Throwable $e) {
-    $error = $e->getMessage();
-  }
-
-  if (isset($http_response_header) && is_array($http_response_header)) {
-    $headers = $http_response_header;
-
-    foreach ($headers as $line) {
-      if (preg_match('#^HTTP/\S+\s+(\d{3})#i', $line, $m)) {
-        $statusCode = (int)$m[1];
-        break;
-      }
-    }
-  }
-
-  $json = sync_safe_json_decode($body);
-
-  return [
-    'url' => $url,
-    'status_code' => $statusCode,
-    'headers' => $headers,
-    'body' => $body,
-    'json' => $json,
-    'error' => $error,
-  ];
-}
-
-/* -------------------------------
-   Tenant
--------------------------------- */
 $appSlug = commerce_get_app_slug();
 if (!$appSlug) fail_json("app_slug is required", 400);
 
 $cfg = commerce_load_app_config($appSlug);
-if (!$cfg) fail_json("Unknown app_slug", 400);
 
-commerce_apply_cors($cfg);
-
-/* -------------------------------
-   Method handling
--------------------------------- */
-$method = strtoupper((string)($_SERVER["REQUEST_METHOD"] ?? "GET"));
-if ($method === 'OPTIONS') {
-  http_response_code(204);
-  exit;
+$expected = square_sync_token($cfg, $appSlug);
+if ($expected === "") {
+  fail_json("Sync token not configured on the server", 503, ["setting" => "COMMERCE_<APP>_SYNC_TOKEN"]);
+}
+$provided = (string)($_SERVER["HTTP_X_SYNC_TOKEN"] ?? ($_GET["token"] ?? ""));
+if ($provided === "" || !hash_equals($expected, $provided)) {
+  fail_json("Unauthorized", 401);
 }
 
-if ($method !== 'GET') {
-  fail_json('Method Not Allowed', 405, [
-    'path' => '/admin/commerce/sync',
-    'method' => $method,
-  ]);
-}
+@set_time_limit(300);
 
-/* -------------------------------
-   Auth
--------------------------------- */
-$expectedToken = (string)($cfg['sync_token'] ?? '');
-$providedToken = (string)($_GET['token'] ?? '');
+$trigger = (string)($_GET["trigger"] ?? "manual");
+if (!in_array($trigger, ["schedule", "manual", "cron"], true)) $trigger = "manual";
 
-if ($expectedToken !== '' && !hash_equals($expectedToken, $providedToken)) {
-  fail_json('Unauthorized', 401);
-}
-
-/* -------------------------------
-   Config
--------------------------------- */
-$baseUrl = trim((string)($cfg['api_base_url'] ?? 'https://smashpro.app/api/v1/index.php'));
-if ($baseUrl === '') {
-  $baseUrl = 'https://smashpro.app/api/v1/index.php';
-}
-
-$timeout = max(10, (int)($_GET['timeout'] ?? 60));
-
-/**
- * Keep ordering intentional:
- * 1. categories
- * 2. products
- * 3. services
- *
- * Services may rely on category-aware storefront logic, so categories go first.
- */
-$targets = [
-  'categories' => [
-    'path' => 'public/commerce/categories',
-    'params' => ['sync_db' => 1],
-  ],
-  'products' => [
-    'path' => 'public/commerce/products',
-    'params' => ['sync_db' => 1],
-  ],
-  'services' => [
-    'path' => 'public/commerce/services',
-    'params' => ['sync_db' => 1],
-  ],
-];
-
-/* -------------------------------
-   Run sync targets
--------------------------------- */
-$results = [];
-$ok = true;
-
-foreach ($targets as $key => $target) {
-  $query = array_merge([
-    'path' => $target['path'],
-    'app_slug' => $appSlug,
-  ], (array)($target['params'] ?? []));
-
-  $url = $baseUrl . '?' . http_build_query($query);
-  $response = sync_http_get_json($url, $timeout);
-
-  $json = is_array($response['json']) ? $response['json'] : null;
-  $targetOk = false;
-
-  if (is_array($json)) {
-    $targetOk = (bool)($json['ok'] ?? false);
-  } else {
-    $targetOk = ($response['status_code'] >= 200 && $response['status_code'] < 300);
-  }
-
-  $results[$key] = [
-    'path' => $target['path'],
-    'url' => $url,
-    'status_code' => $response['status_code'],
-    'ok' => $targetOk,
-    'error' => $response['error'],
-    'response_ok' => is_array($json) ? (bool)($json['ok'] ?? false) : null,
-    'count' => is_array($json) ? ($json['count'] ?? null) : null,
-    'sync_db' => is_array($json) ? ($json['sync_db'] ?? null) : null,
-    'featured_service_slug' => ($key === 'services' && is_array($json))
-      ? ($json['featured_service_slug'] ?? null)
-      : null,
-    'category_filter_applied' => ($key === 'services' && is_array($json))
-      ? ($json['category_filter_applied'] ?? null)
-      : null,
-    'service_type_counts' => ($key === 'services' && is_array($json))
-      ? ($json['service_type_counts'] ?? null)
-      : null,
-    'message' => is_array($json) ? ($json['error'] ?? null) : null,
-  ];
-
-  if (!$targetOk) {
-    $ok = false;
-  }
-}
-
-/* -------------------------------
-   Summary
--------------------------------- */
-$summary = [
-  'total' => count($results),
-  'ok' => count(array_filter($results, static fn(array $r): bool => !empty($r['ok']))),
-  'failed' => count(array_filter($results, static fn(array $r): bool => empty($r['ok']))),
-];
-
-/* -------------------------------
-   Response
--------------------------------- */
-json_ok([
-  'ok' => $ok,
-  'app_slug' => $appSlug,
-  'summary' => $summary,
-  'results' => $results,
-], $ok ? 200 : 207, [
-  'X-Correlation-Id' => $GLOBALS['correlationId'] ?? '',
-  'Cache-Control' => 'no-store, no-cache, must-revalidate, max-age=0',
+$result = square_sync_runner($appSlug, $cfg)->fullSync($trigger, [
+  "allow_mass_removal" => ((string)($_GET["allow_mass_removal"] ?? "") === "1"),
 ]);
+
+// Optional legacy step: services are still mirrored by their own endpoint.
+if ((string)($_GET["services"] ?? "") === "1") {
+  $base = trim((string)($cfg["api_base_url"] ?? "")) ?: "https://smashpro.app/api/v1/index.php";
+  $url = $base . "?" . http_build_query(["path" => "public/commerce/services", "app_slug" => $appSlug, "sync_db" => 1]);
+  $ctx = stream_context_create(["http" => ["timeout" => 60, "ignore_errors" => true]]);
+  $body = @file_get_contents($url, false, $ctx);
+  $json = is_string($body) ? json_decode($body, true) : null;
+  $result["services"] = ["ok" => is_array($json) ? (bool)($json["ok"] ?? false) : false];
+}
+
+$status = (string)($result["status"] ?? "failed");
+$http = $status === "failed" ? 502 : 200;
+
+http_response_code($http);
+header("Cache-Control: no-store");
+echo json_encode(array_merge(["ok" => $status !== "failed", "app_slug" => $appSlug], $result), JSON_UNESCAPED_SLASHES);
+exit;

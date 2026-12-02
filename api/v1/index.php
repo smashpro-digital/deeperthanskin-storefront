@@ -239,6 +239,39 @@ if ($sub === "/public/commerce/juice-plan-checkout" && $method === "POST") {
   require __DIR__ . "/routes/public.commerce.juice-plan-checkout.post.php";
   exit;
 }
+/* -------------------------------
+   Square catalog sync (issue #23)
+   These routes authenticate themselves (webhook HMAC signature or
+   X-Sync-Token) and therefore sit before the API-key gate.
+-------------------------------- */
+if ($sub === "/public/commerce/square/webhook" && $method === "POST") {
+  header("X-Route: public.commerce.square.webhook.post");
+  header("X-Correlation-Id: " . $correlationId);
+  require __DIR__ . "/routes/public.commerce.square.webhook.post.php";
+  exit;
+}
+
+if ($sub === "/square/webhook" && $method === "POST") {
+  header("X-Route: square.webhook.post");
+  header("X-Correlation-Id: " . $correlationId);
+  require __DIR__ . "/routes/square.webhook.post.php";
+  exit;
+}
+
+if ($sub === "/public/commerce/sync-status" && $method === "GET") {
+  header("X-Route: public.commerce.sync-status.get");
+  header("X-Correlation-Id: " . $correlationId);
+  require __DIR__ . "/routes/public.commerce.sync-status.get.php";
+  exit;
+}
+
+if ($sub === "/admin/commerce/sync" && ($method === "GET" || $method === "POST")) {
+  header("X-Route: admin.commerce.sync");
+  header("X-Correlation-Id: " . $correlationId);
+  require __DIR__ . "/routes/admin.commerce.sync.get.php";
+  exit;
+}
+
 /**
  * If someone hits /public/commerce/* with a wrong method,
  * return 405 instead of falling into protected auth. The protected Square

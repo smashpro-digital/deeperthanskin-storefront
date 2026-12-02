@@ -2,103 +2,104 @@
 declare(strict_types=1);
 
 /**
- * /api/v1/routes/public.commerce.square.webhook.post.php (DROP-IN)
- *
  * POST /api/v1/index.php?path=public/commerce/square/webhook&app_slug=deeper-than-skin
+ * POST /api/v1/index.php?path=square/webhook   (legacy URL, see square.webhook.post.php)
  *
- * Notes:
- * - Signature verification requires the Square Webhook Signature Key.
- * - Works DB-less using env var:
- *     SQUARE_APP_<APP>_WEBHOOK_SIGNATURE_KEY
+ * Authenticated Square webhook receiver for catalog and inventory changes.
  *
- * - For now: log events and return 200 quickly.
+ * 1. Verifies x-square-hmacsha256-signature against the configured signature
+ *    key and the EXACT notification URL registered in Square. Fails closed:
+ *    if either is not configured the event is rejected (503) so Square
+ *    retries later, and the scheduled reconciliation still catches up.
+ * 2. Records event_id; duplicate deliveries are acknowledged and ignored.
+ * 3. Acknowledges Square immediately, then processes the event after the
+ *    response is flushed (full syncs can exceed Square's 10s timeout).
+ *
+ * Subscribe in Square to: catalog.version.updated, inventory.count.updated
  */
 
-require_once __DIR__ . "/../bootstrap/bootstrap.php"; // json_ok/json_fail
+require_once __DIR__ . "/../../bootstrap/bootstrap.php";
+require_once __DIR__ . "/../../bootstrap/commerce_tenant.php";
+require_once __DIR__ . "/../../lib/square_sync/factory.php";
 
-function clamp(?string $v, int $max): ?string {
-  if ($v === null) return null;
-  $s = trim((string)$v);
-  if ($s === "") return null;
-  return function_exists("mb_substr") ? mb_substr($s, 0, $max) : substr($s, 0, $max);
-}
-
-function resolve_app_slug(): ?string {
-  $q = $_GET["app_slug"] ?? null;
-  $h = $_SERVER["HTTP_X_APP_SLUG"] ?? null;
-  $slug = clamp(is_string($q) ? $q : null, 80) ?: clamp(is_string($h) ? $h : null, 80);
-  return $slug ?: null;
-}
-
-function app_key_prefix(string $appSlug): string {
-  return strtoupper(preg_replace('/[^A-Z0-9]+/i', '_', $appSlug));
-}
-
-/**
- * Square signature verification (best-effort).
- * Square sends header: x-square-hmacsha256-signature
- * Signature: base64(hmac_sha256(notification_url + body, signature_key))
- */
-function square_verify_signature(string $signatureKey, string $notificationUrl, string $body, string $providedSig): bool {
-  if ($signatureKey === "" || $providedSig === "") return false;
-
-  $toSign = $notificationUrl . $body;
-  $hash = hash_hmac("sha256", $toSign, $signatureKey, true);
-  $computed = base64_encode($hash);
-
-  // timing safe compare
-  if (function_exists("hash_equals")) return hash_equals($computed, $providedSig);
-  return $computed === $providedSig;
-}
-
-// ---- main ----
-$appSlug = resolve_app_slug();
-if (!$appSlug) json_fail("app_slug is required", 400);
-
-$raw = file_get_contents("php://input");
-if ($raw === false) $raw = "";
-
-$providedSig = $_SERVER["HTTP_X_SQUARE_HMACSHA256_SIGNATURE"] ?? "";
-$providedSig = is_string($providedSig) ? trim($providedSig) : "";
-
-$p = app_key_prefix($appSlug);
-$signatureKey = getenv("SQUARE_APP_{$p}_WEBHOOK_SIGNATURE_KEY") ?: "";
-
-// Square requires the exact notification URL (what you configured in Square dashboard).
-// We rebuild it best-effort.
-$scheme = (!empty($_SERVER["HTTPS"]) && $_SERVER["HTTPS"] !== "off") ? "https" : "http";
-$host = $_SERVER["HTTP_HOST"] ?? "";
-$uri  = $_SERVER["REQUEST_URI"] ?? "";
-$notificationUrl = "{$scheme}://{$host}{$uri}";
-
-// Verify only if key is present; otherwise accept (dev mode)
-$verified = true;
-if ($signatureKey !== "") {
-  $verified = square_verify_signature($signatureKey, $notificationUrl, $raw, $providedSig);
-  if (!$verified) {
-    // Reject but do not leak details
-    http_response_code(401);
-    echo json_encode(["ok" => false, "error" => "Invalid signature"]);
+function square_webhook_respond(int $status, array $payload, bool $finish = false): void
+{
+  http_response_code($status);
+  if (!headers_sent()) {
+    header("Content-Type: application/json; charset=utf-8");
+    header("Cache-Control: no-store");
+  }
+  $body = (string)json_encode($payload);
+  if (!$finish) {
+    echo $body;
     exit;
+  }
+  // Send the acknowledgement now and keep working afterwards.
+  ignore_user_abort(true);
+  if (!headers_sent()) {
+    header("Connection: close");
+    header("Content-Length: " . strlen($body));
+  }
+  echo $body;
+  if (function_exists("fastcgi_finish_request")) {
+    fastcgi_finish_request();
+  } else {
+    while (ob_get_level() > 0) ob_end_flush();
+    flush();
   }
 }
 
-// Parse event
-$evt = json_decode($raw ?: "{}", true);
-if (!is_array($evt)) $evt = [];
+$appSlug = $GLOBALS["SQUARE_WEBHOOK_APP_SLUG"] ?? commerce_get_app_slug();
+if (!is_string($appSlug) || $appSlug === "") square_webhook_respond(400, ["ok" => false, "error" => "app_slug is required"]);
 
-// Minimal logging (best effort)
-try {
-  $type = (string)($evt["type"] ?? "");
-  $id   = (string)($evt["event_id"] ?? $evt["merchant_id"] ?? "");
-  error_log("[square.webhook] app={$appSlug} verified=" . ($verified ? "1" : "0") . " type={$type} id={$id}");
-} catch (Throwable $e) {
-  // ignore
+$signatureKey = square_sync_env($appSlug, "WEBHOOK_SIGNATURE_KEY");
+$notificationUrl = square_sync_env($appSlug, "WEBHOOK_URL");
+if ($signatureKey === "" || $notificationUrl === "") {
+  error_log("[square.webhook] app={$appSlug} rejected: WEBHOOK_SIGNATURE_KEY or WEBHOOK_URL not configured");
+  square_webhook_respond(503, ["ok" => false, "error" => "Webhook not configured"]);
 }
 
-// Always ACK quickly
-json_ok([
-  "ok" => true,
-  "verified" => $verified,
-  "app_slug" => $appSlug,
-]);
+$raw = file_get_contents("php://input");
+$raw = is_string($raw) ? $raw : "";
+$signature = (string)($_SERVER["HTTP_X_SQUARE_HMACSHA256_SIGNATURE"] ?? "");
+
+if (!SquareWebhookVerifier::isValid($signatureKey, $notificationUrl, $raw, $signature)) {
+  error_log("[square.webhook] app={$appSlug} rejected: invalid signature");
+  square_webhook_respond(401, ["ok" => false, "error" => "Invalid signature"]);
+}
+
+$event = json_decode($raw, true);
+$eventId = is_array($event) ? trim((string)($event["event_id"] ?? "")) : "";
+$eventType = is_array($event) ? trim((string)($event["type"] ?? "")) : "";
+if ($eventId === "" || $eventType === "") {
+  square_webhook_respond(400, ["ok" => false, "error" => "Malformed event"]);
+}
+
+try {
+  $cfg = commerce_load_app_config($appSlug);
+  $runner = square_sync_runner($appSlug, $cfg);
+  $repo = new CatalogRepository(db());
+  $isNew = $repo->recordWebhookEvent($appSlug, $eventId, $eventType, true, $raw);
+} catch (Throwable $e) {
+  error_log("[square.webhook] app={$appSlug} event={$eventId} storage error: " . $e->getMessage());
+  // 500 makes Square retry the delivery later.
+  square_webhook_respond(500, ["ok" => false, "error" => "Temporarily unavailable"]);
+}
+
+if (!$isNew) {
+  square_webhook_respond(200, ["ok" => true, "duplicate" => true]);
+}
+
+square_webhook_respond(200, ["ok" => true, "accepted" => true], true);
+
+try {
+  $result = $runner->handleEvent($event);
+  $status = (string)($result["status"] ?? "processed");
+  $mapped = in_array($status, ["success", "warning", "skipped_locked"], true) ? "processed" : ($status === "ignored" ? "ignored" : "failed");
+  $repo->markWebhookEvent($appSlug, $eventId, $mapped, $mapped === "failed" ? (string)($result["error"] ?? "") : null);
+} catch (Throwable $e) {
+  // The next scheduled reconciliation repairs anything this event missed.
+  $repo->markWebhookEvent($appSlug, $eventId, "failed", $e->getMessage());
+  error_log("[square.webhook] app={$appSlug} event={$eventId} processing failed: " . $e->getMessage());
+}
+exit;

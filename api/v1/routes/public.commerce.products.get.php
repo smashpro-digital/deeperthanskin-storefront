@@ -780,6 +780,7 @@ function load_product_variations_map(string $appSlug, array $itemIds): array {
       sort_order,
       is_deleted,
       is_active
+      /*INVENTORY_COLUMNS*/
     FROM spd_square_product_variations
     WHERE app_slug = ?
       AND square_item_id IN ($placeholders)
@@ -789,8 +790,15 @@ function load_product_variations_map(string $appSlug, array $itemIds): array {
   $map = [];
 
   try {
-    $stmt = db()->prepare($sql);
-    $stmt->execute($params);
+    // Inventory columns arrive with sql/2026-12-02_square_catalog_sync.sql;
+    // fall back to the original column list until it has been applied.
+    try {
+      $stmt = db()->prepare(str_replace("/*INVENTORY_COLUMNS*/", ", track_inventory, sold_out, inventory_quantity", $sql));
+      $stmt->execute($params);
+    } catch (Throwable $e) {
+      $stmt = db()->prepare($sql);
+      $stmt->execute($params);
+    }
     $rows = $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
 
     foreach ($rows as $r) {
@@ -822,6 +830,9 @@ function load_product_variations_map(string $appSlug, array $itemIds): array {
         "sort_order" => (int)($r["sort_order"] ?? 0),
         "is_deleted" => (int)($r["is_deleted"] ?? 0) === 1,
         "is_active" => (int)($r["is_active"] ?? 0) === 1 && (int)($r["is_deleted"] ?? 0) === 0,
+        "track_inventory" => (int)($r["track_inventory"] ?? 0) === 1,
+        "sold_out" => (int)($r["sold_out"] ?? 0) === 1,
+        "inventory_quantity" => isset($r["inventory_quantity"]) ? (float)$r["inventory_quantity"] : null,
       ];
     }
   } catch (Throwable $e) {
@@ -1040,560 +1051,51 @@ $effectiveCategoryName = $categoryNameFilter;
 $effectiveCategoryId = $categoryIdFilter;
 $syncDb = ((int)($_GET["sync_db"] ?? 0) === 1);
 
-/* Optional Square sync */
+/* Optional Square sync (issue #23)
+ * sync_db=1 now delegates to the shared engine in api/lib/square_sync, the
+ * same code used by webhooks and the scheduled reconciliation, instead of a
+ * second inline copy. Anonymous callers are throttled; a valid
+ * X-Sync-Token (or token=) bypasses the throttle. */
 $syncReport = [
   "attempted" => $syncDb,
   "ok" => true,
-  "fetched" => 0,
-  "category_search_fetched" => 0,
-  "category_search_items" => [],
-  "upserted" => 0,
-  "variations_upserted" => 0,
-  "category_links_upserted" => 0,
-  "images_upserted" => 0,
-  "item_errors" => 0,
-  "item_error_samples" => [],
+  "status" => null,
+  "run_id" => null,
+  "stats" => null,
   "error" => null,
 ];
 
 if ($syncDb) {
-  $syncReport["ok"] = false;
-
+  require_once __DIR__ . "/../../lib/square_sync/factory.php";
   try {
-    $cursor = null;
-    $loops = 0;
-    $objects = [];
+    $expectedSyncToken = square_sync_token($cfg, $appSlug);
+    $providedSyncToken = (string)($_SERVER["HTTP_X_SYNC_TOKEN"] ?? ($_GET["token"] ?? ""));
+    $trusted = $expectedSyncToken !== "" && $providedSyncToken !== "" && hash_equals($expectedSyncToken, $providedSyncToken);
 
-    do {
-      $loops++;
-      if ($loops > 50) break;
-
-      $path = "/catalog/list?types=ITEM";
-      if (is_string($cursor) && $cursor !== "") {
-        $path .= "&cursor=" . rawurlencode($cursor);
-      }
-
-      $resp = square_try_products($cfg, "GET", [
-        $path,
-        ltrim($path, "/"),
-        "/v2" . $path,
-        "v2" . $path,
-      ]);
-
-      $objs = $resp["objects"] ?? [];
-      if (is_array($objs)) {
-        foreach ($objs as $o) {
-          if (!is_array($o)) continue;
-          if (($o["type"] ?? "") !== "ITEM") continue;
-          $objects[] = $o;
-        }
-      }
-
-      $cursor = $resp["cursor"] ?? null;
-    } while (is_string($cursor) && $cursor !== "");
-
-    $syncReport["fetched"] = count($objects);
-
-    $explicitCategoryIdsByItemId = [];
-    if ($effectiveCategorySlug !== null) {
-      try {
-        $syncCategoryIds = commerce_resolve_category_ids_products(
-          $cfg,
-          (string)($cfg["app_slug"] ?? $appSlug),
-          $effectiveCategorySlug,
-          $effectiveCategoryName,
-          $effectiveCategoryId
-        );
-
-        if (count($syncCategoryIds) > 0) {
-          $searchResp = square_try_products($cfg, "POST", [
-            "/catalog/search-catalog-items",
-            "catalog/search-catalog-items",
-            "/v2/catalog/search-catalog-items",
-            "v2/catalog/search-catalog-items",
-          ], [
-            "category_ids" => array_values($syncCategoryIds),
-            "archived_state" => "ARCHIVED_STATE_NOT_ARCHIVED",
-            "limit" => 100,
-            "sort_order" => "ASC",
-          ]);
-
-          $searchedItems = $searchResp["items"] ?? [];
-          if (is_array($searchedItems)) {
-            $seenObjectIds = [];
-            foreach ($objects as $existingObj) {
-              if (is_array($existingObj) && is_string($existingObj["id"] ?? null)) {
-                $seenObjectIds[$existingObj["id"]] = true;
-              }
-            }
-
-            $searchedItemIds = [];
-            foreach ($searchedItems as $searchedItem) {
-              if (!is_array($searchedItem)) continue;
-              if (($searchedItem["type"] ?? "") !== "ITEM") continue;
-
-              $searchedItemId = trim((string)($searchedItem["id"] ?? ""));
-              if ($searchedItemId === "") continue;
-              $searchedItemIds[] = $searchedItemId;
-
-              if (count($syncReport["category_search_items"]) < 5) {
-                $searchedData = $searchedItem["item_data"] ?? [];
-                $syncReport["category_search_items"][] = [
-                  "id" => $searchedItemId,
-                  "name" => product_db_name(is_array($searchedData) && isset($searchedData["name"]) ? (string)$searchedData["name"] : "") ?? "",
-                ];
-              }
-
-              $explicitCategoryIdsByItemId[$searchedItemId] = array_values($syncCategoryIds);
-            }
-
-            $itemsToMerge = $searchedItems;
-            $searchedItemIds = array_values(array_unique($searchedItemIds));
-
-            if (count($searchedItemIds) > 0) {
-              try {
-                $batchResp = square_try_products($cfg, "POST", [
-                  "/catalog/batch-retrieve",
-                  "catalog/batch-retrieve",
-                  "/v2/catalog/batch-retrieve",
-                  "v2/catalog/batch-retrieve",
-                ], [
-                  "object_ids" => $searchedItemIds,
-                  "include_related_objects" => false,
-                ]);
-
-                $batchObjects = $batchResp["objects"] ?? [];
-                if (is_array($batchObjects) && count($batchObjects) > 0) {
-                  $itemsToMerge = $batchObjects;
-                }
-              } catch (Throwable $e) {
-                // Fall back to the search result objects.
-              }
-            }
-
-            foreach ($itemsToMerge as $searchedItem) {
-              if (!is_array($searchedItem)) continue;
-              if (($searchedItem["type"] ?? "") !== "ITEM") continue;
-
-              $searchedItemId = trim((string)($searchedItem["id"] ?? ""));
-              if ($searchedItemId === "") continue;
-
-              if (!isset($seenObjectIds[$searchedItemId])) {
-                $objects[] = $searchedItem;
-                $seenObjectIds[$searchedItemId] = true;
-              }
-            }
-
-            $syncReport["category_search_fetched"] = count($searchedItems);
-          }
-        }
-      } catch (Throwable $e) {
-        // Non-fatal. Catalog list sync still handles normal category links.
-      }
+    $throttled = false;
+    if (!$trusted) {
+      $state = (new CatalogRepository(db()))->getState($appSlug);
+      $last = $state["last_success_at"] ?? null;
+      $throttled = $last !== null && (time() - strtotime($last . " UTC")) < 300;
     }
 
-    $pdo = db();
-
-    $sqlProduct = "
-      INSERT INTO spd_square_products
-      (
-        app_slug,
-        square_item_id,
-        square_variation_id,
-        slug,
-        name,
-        description,
-        sku,
-        upc,
-        price_amount,
-        currency_code,
-        primary_image_url,
-        is_featured,
-        sort,
-        is_deleted,
-        is_active,
-        raw_json,
-        created_at,
-        updated_at
-      )
-      VALUES
-      (
-        :app_slug,
-        :square_item_id,
-        :square_variation_id,
-        :slug,
-        :name,
-        :description,
-        :sku,
-        :upc,
-        :price_amount,
-        :currency_code,
-        :primary_image_url,
-        :is_featured,
-        :sort,
-        :is_deleted,
-        :is_active,
-        :raw_json,
-        NOW(),
-        NOW()
-      )
-      ON DUPLICATE KEY UPDATE
-        square_variation_id = VALUES(square_variation_id),
-        name = VALUES(name),
-        description = VALUES(description),
-        sku = VALUES(sku),
-        upc = VALUES(upc),
-        price_amount = VALUES(price_amount),
-        currency_code = VALUES(currency_code),
-        primary_image_url = VALUES(primary_image_url),
-        is_deleted = VALUES(is_deleted),
-        is_active = VALUES(is_active),
-        raw_json = VALUES(raw_json),
-        updated_at = NOW()
-    ";
-
-    $sqlLink = "
-      INSERT INTO spd_square_product_categories
-      (
-        app_slug,
-        square_item_id,
-        square_category_id,
-        is_primary,
-        created_at,
-        updated_at
-      )
-      VALUES
-      (
-        :app_slug,
-        :square_item_id,
-        :square_category_id,
-        :is_primary,
-        NOW(),
-        NOW()
-      )
-      ON DUPLICATE KEY UPDATE
-        is_primary = VALUES(is_primary),
-        updated_at = NOW()
-    ";
-
-    $sqlImage = "
-      INSERT INTO spd_square_product_images
-      (
-        app_slug,
-        square_item_id,
-        square_image_id,
-        image_url,
-        alt_text,
-        sort,
-        is_primary,
-        raw_json,
-        created_at,
-        updated_at
-      )
-      VALUES
-      (
-        :app_slug,
-        :square_item_id,
-        :square_image_id,
-        :image_url,
-        :alt_text,
-        :sort,
-        :is_primary,
-        :raw_json,
-        NOW(),
-        NOW()
-      )
-      ON DUPLICATE KEY UPDATE
-        image_url = VALUES(image_url),
-        alt_text = VALUES(alt_text),
-        sort = VALUES(sort),
-        is_primary = VALUES(is_primary),
-        raw_json = VALUES(raw_json),
-        updated_at = NOW()
-    ";
-
-    $sqlVariation = "
-      INSERT INTO spd_square_product_variations
-      (
-        app_slug,
-        square_item_id,
-        square_variation_id,
-        name,
-        sku,
-        upc,
-        price_amount,
-        currency_code,
-        sort_order,
-        is_deleted,
-        is_active,
-        raw_json,
-        created_at,
-        updated_at
-      )
-      VALUES
-      (
-        :app_slug,
-        :square_item_id,
-        :square_variation_id,
-        :name,
-        :sku,
-        :upc,
-        :price_amount,
-        :currency_code,
-        :sort_order,
-        :is_deleted,
-        :is_active,
-        :raw_json,
-        NOW(),
-        NOW()
-      )
-      ON DUPLICATE KEY UPDATE
-        name = VALUES(name),
-        sku = VALUES(sku),
-        upc = VALUES(upc),
-        price_amount = VALUES(price_amount),
-        currency_code = VALUES(currency_code),
-        sort_order = VALUES(sort_order),
-        is_deleted = VALUES(is_deleted),
-        is_active = VALUES(is_active),
-        raw_json = VALUES(raw_json),
-        updated_at = NOW()
-    ";
-
-    $stmtProduct = $pdo->prepare($sqlProduct);
-    $stmtLink = $pdo->prepare($sqlLink);
-    $stmtImage = $pdo->prepare($sqlImage);
-    $stmtVariation = $pdo->prepare($sqlVariation);
-
-    $allImageIds = [];
-
-    foreach ($objects as $obj) {
-      if (!is_array($obj)) continue;
-      if (!empty($obj["is_deleted"])) continue;
-      if (!empty($obj["is_archived"])) continue;
-
-      $item = $obj["item_data"] ?? null;
-      if (!is_array($item)) continue;
-
-      $imageIds = is_array($item["image_ids"] ?? null) ? $item["image_ids"] : [];
-      foreach ($imageIds as $iid) {
-        if (is_string($iid) && trim($iid) !== "") {
-          $allImageIds[trim($iid)] = true;
-        }
-      }
+    if ($throttled) {
+      $syncReport["status"] = "throttled";
+    } else {
+      @set_time_limit(300);
+      $res = square_sync_runner($appSlug, $cfg)->fullSync($trusted ? "manual" : "products_sync_db");
+      $syncReport["status"] = $res["status"] ?? null;
+      $syncReport["run_id"] = $res["run_id"] ?? null;
+      $syncReport["stats"] = $res["stats"] ?? null;
+      $syncReport["ok"] = ($res["status"] ?? "failed") !== "failed";
+      $syncReport["error"] = $syncReport["ok"] ? null : ($res["error"] ?? "sync failed");
     }
-
-    $imageMap = [];
-    $imageUrlMap = [];
-
-    $imageIdList = array_values(array_keys($allImageIds));
-    if (count($imageIdList) > 0) {
-      $chunks = array_chunk($imageIdList, 250);
-
-      foreach ($chunks as $chunk) {
-        $imgResp = square_try_products($cfg, "POST", [
-          "/catalog/batch-retrieve",
-          "catalog/batch-retrieve",
-          "/v2/catalog/batch-retrieve",
-          "v2/catalog/batch-retrieve",
-        ], [
-          "object_ids" => $chunk,
-          "include_related_objects" => false,
-        ]);
-
-        $imgObjs = $imgResp["objects"] ?? [];
-        if (!is_array($imgObjs)) $imgObjs = [];
-
-        foreach ($imgObjs as $imgObj) {
-          if (!is_array($imgObj)) continue;
-          if (($imgObj["type"] ?? "") !== "IMAGE") continue;
-
-          $iid = trim((string)($imgObj["id"] ?? ""));
-          if ($iid === "") continue;
-
-          $url = trim((string)($imgObj["image_data"]["url"] ?? ""));
-          if ($url === "") continue;
-
-          $imageMap[$iid] = $imgObj;
-          $imageUrlMap[$iid] = $url;
-        }
-      }
-    }
-
-    foreach ($objects as $obj) {
-      if (!is_array($obj)) continue;
-      if (!empty($obj["is_deleted"])) continue;
-      if (!empty($obj["is_archived"])) continue;
-
-      $itemId = trim((string)($obj["id"] ?? ""));
-      $item = $obj["item_data"] ?? null;
-
-      if ($itemId === "" || !is_array($item)) continue;
-
-      try {
-      $name = product_db_name(isset($item["name"]) ? (string)$item["name"] : null) ?? "";
-      if ($name === "") continue;
-
-      $description = product_db_text(isset($item["description"]) ? (string)$item["description"] : null);
-
-      $slug = product_slugify($name);
-      $best = extract_best_variation_from_square_item($obj);
-
-      $variationId = $best["variation_id"];
-      $bestAmount = $best["amount"];
-      $bestCurrency = $best["currency"];
-      $sku = $best["sku"];
-      $upc = $best["upc"];
-
-      $pdo->prepare("
-        DELETE FROM spd_square_product_variations
-        WHERE app_slug = :app
-          AND square_item_id = :item
-      ")->execute([
-        ":app" => $appSlug,
-        ":item" => $itemId,
-      ]);
-
-      foreach (extract_variations_from_square_item($obj) as $variation) {
-        $stmtVariation->execute([
-          ":app_slug" => $appSlug,
-          ":square_item_id" => $itemId,
-          ":square_variation_id" => $variation["square_variation_id"],
-          ":name" => $variation["name"],
-          ":sku" => $variation["sku"],
-          ":upc" => $variation["upc"],
-          ":price_amount" => $variation["price_amount"],
-          ":currency_code" => $variation["currency_code"],
-          ":sort_order" => $variation["sort_order"],
-          ":is_deleted" => $variation["is_deleted"],
-          ":is_active" => $variation["is_active"],
-          ":raw_json" => $variation["raw_json"],
-        ]);
-
-        $syncReport["variations_upserted"]++;
-      }
-
-      if (
-        !is_string($variationId) ||
-        trim($variationId) === "" ||
-        $variationId === $itemId ||
-        $bestAmount === null ||
-        $bestCurrency === null
-      ) {
-        continue;
-      }
-
-      $imageIds = is_array($item["image_ids"] ?? null) ? $item["image_ids"] : [];
-      $primaryImageId = isset($imageIds[0]) && is_string($imageIds[0]) ? trim($imageIds[0]) : null;
-      $primaryImageUrl = ($primaryImageId && isset($imageUrlMap[$primaryImageId]))
-        ? $imageUrlMap[$primaryImageId]
-        : null;
-
-      $stmtProduct->execute([
-        ":app_slug" => $appSlug,
-        ":square_item_id" => $itemId,
-        ":square_variation_id" => $variationId,
-        ":slug" => $slug,
-        ":name" => $name,
-        ":description" => $description,
-        ":sku" => $sku,
-        ":upc" => $upc,
-        ":price_amount" => $bestAmount,
-        ":currency_code" => $bestCurrency,
-        ":primary_image_url" => $primaryImageUrl,
-        ":is_featured" => 0,
-        ":sort" => 100,
-        ":is_deleted" => 0,
-        ":is_active" => 1,
-        ":raw_json" => json_encode($obj, JSON_UNESCAPED_SLASHES),
-      ]);
-
-      $syncReport["upserted"]++;
-
-      $pdo->prepare("
-        DELETE FROM spd_square_product_categories
-        WHERE app_slug = :app
-          AND square_item_id = :item
-      ")->execute([
-        ":app" => $appSlug,
-        ":item" => $itemId,
-      ]);
-
-      $categoryLinkIds = array_merge(
-        extract_category_ids_from_square_item_data($item),
-        $explicitCategoryIdsByItemId[$itemId] ?? []
-      );
-      $categoryLinkIds = array_values(array_unique(array_filter($categoryLinkIds, function ($v) {
-        return is_string($v) && trim($v) !== "";
-      })));
-      $primaryDone = false;
-
-      foreach ($categoryLinkIds as $cid) {
-        $stmtLink->execute([
-          ":app_slug" => $appSlug,
-          ":square_item_id" => $itemId,
-          ":square_category_id" => $cid,
-          ":is_primary" => $primaryDone ? 0 : 1,
-        ]);
-
-        $primaryDone = true;
-        $syncReport["category_links_upserted"]++;
-      }
-
-      $pdo->prepare("
-        DELETE FROM spd_square_product_images
-        WHERE app_slug = :app
-          AND square_item_id = :item
-      ")->execute([
-        ":app" => $appSlug,
-        ":item" => $itemId,
-      ]);
-
-      foreach ($imageIds as $idx => $iidRaw) {
-        $iid = is_string($iidRaw) ? trim($iidRaw) : "";
-        if ($iid === "") continue;
-        if (!isset($imageUrlMap[$iid])) continue;
-
-        $imgObj = $imageMap[$iid] ?? null;
-        $imgUrl = $imageUrlMap[$iid];
-        $altText = null;
-
-        if (is_array($imgObj)) {
-          $candidateAlt = $imgObj["image_data"]["caption"] ?? null;
-          $altText = product_db_text(is_string($candidateAlt) ? $candidateAlt : null);
-        }
-
-        $stmtImage->execute([
-          ":app_slug" => $appSlug,
-          ":square_item_id" => $itemId,
-          ":square_image_id" => $iid,
-          ":image_url" => $imgUrl,
-          ":alt_text" => $altText,
-          ":sort" => $idx + 1,
-          ":is_primary" => ($idx === 0 ? 1 : 0),
-          ":raw_json" => is_array($imgObj) ? json_encode($imgObj, JSON_UNESCAPED_SLASHES) : null,
-        ]);
-
-        $syncReport["images_upserted"]++;
-      }
-      } catch (Throwable $itemSyncError) {
-        $syncReport["item_errors"]++;
-        if (count($syncReport["item_error_samples"]) < 3) {
-          $rawName = isset($item["name"]) ? (string)$item["name"] : "";
-          $syncReport["item_error_samples"][] = [
-            "item_id" => $itemId,
-            "name" => product_db_name($rawName) ?? "",
-            "error" => $itemSyncError->getMessage(),
-          ];
-        }
-      }
-    }
-
-    $syncReport["ok"] = true;
   } catch (Throwable $e) {
+    $syncReport["ok"] = false;
     $syncReport["error"] = $e->getMessage();
   }
 }
+
 
 /* Resolve category IDs */
 $categoryIds = [];
@@ -1859,6 +1361,12 @@ foreach ($rows as $r) {
 
   $isActive = ((int)($r["is_active"] ?? 0) === 1) && ((int)($r["is_deleted"] ?? 0) === 0);
 
+  // Sold out when every active variation is sold out (Square inventory or
+  // the "sold out" toggle at the configured location).
+  $activeVariations = array_values(array_filter($variations, static fn($v) => !empty($v["is_active"])));
+  $soldOut = count($activeVariations) > 0
+    && count(array_filter($activeVariations, static fn($v) => !empty($v["sold_out"]))) === count($activeVariations);
+
   $normalized[] = [
     "id" => $itemId,
     "name" => (string)($r["name"] ?? ""),
@@ -1882,6 +1390,8 @@ foreach ($rows as $r) {
     "is_active" => $isActive,
     "active" => $isActive,
     "status" => $isActive ? "active" : "archived",
+    "sold_out" => $soldOut,
+    "availability" => $soldOut ? "sold_out" : "available",
   ];
 }
 
