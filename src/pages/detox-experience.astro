@@ -1,4 +1,5 @@
 ---
+import { SQUARE_BOOKING_URL } from "../lib/booking";
 import BaseLayout from "../layouts/BaseLayout.astro";
 
 export const prerender = true;
@@ -32,9 +33,7 @@ const PAY_LINKS = {
 
 const fallbackLink = `${base}category/wellness`;
 const safeLink = (url: string) => String(url || "").trim() || fallbackLink;
-const squareBookingFallback =
-  (import.meta.env.PUBLIC_SQUARE_BOOKING_URL as string | undefined) ||
-  "https://deeper-than-skin-llc.square.site/appointments";
+const squareBookingFallback = SQUARE_BOOKING_URL;
 
 const DETOX_SINGLE_SESSION = {
   productId:

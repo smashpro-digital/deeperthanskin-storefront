@@ -16,7 +16,7 @@
 const SITE = process.env.SITE_URL || "https://shop.deeperthanskin.store";
 const API = process.env.API_ROOT || "https://smashpro.app/api/v1/index.php";
 const APP = process.env.APP_SLUG || "deeper-than-skin";
-const BOOKING = "https://deeper-than-skin-llc.square.site/appointments";
+const BOOKING = "https://deeper-than-skin-llc.square.site/s/appointments";
 
 const results = [];
 const record = (level, name, ok, detail = "") => {

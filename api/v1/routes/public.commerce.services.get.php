@@ -412,7 +412,8 @@ if ($defaultBookingUrl === "" && isset($cfg["links"]["booking_url"])) {
   $defaultBookingUrl = trim((string)$cfg["links"]["booking_url"]);
 }
 if ($defaultBookingUrl === "") {
-  $defaultBookingUrl = "https://deeper-than-skin-llc.square.site/appointments";
+  // /appointments returns 404 on the owner's Square Online site (verified 2026-12-02).
+  $defaultBookingUrl = "https://deeper-than-skin-llc.square.site/s/appointments";
 }
 
 $serviceCategoryOverrides = [];

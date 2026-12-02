@@ -24,6 +24,7 @@ const DIST = join(ROOT, "dist");
 const PORT = 4329;
 const BASE = `http://127.0.0.1:${PORT}`;
 const BOOKING_HOST = "https://deeper-than-skin-llc.square.site";
+const LIVE_BOOKING_URL = "https://deeper-than-skin-llc.square.site/s/appointments";
 
 const NEW_PRODUCT = {
   id: "SYNTH_ITEM_NEWKIT",
@@ -152,7 +153,11 @@ test("booking buttons link to the owner's Square Appointments page", async () =>
     const hrefs = await page.$$eval("a[href]", (as) => as.map((a) => a.href));
     const booking = hrefs.filter((h) => /appointments|book/i.test(h) && /square/i.test(h));
     assert.ok(booking.length > 0, `${path} has a booking link`);
-    for (const h of booking) assert.ok(h.startsWith(BOOKING_HOST), `${path}: ${h} should point to ${BOOKING_HOST}`);
+    for (const h of booking) {
+      assert.ok(h.startsWith(BOOKING_HOST), `${path}: ${h} should point to ${BOOKING_HOST}`);
+      // /appointments (without /s/) is a dead Square page as of 2026-12-02.
+      assert.ok(!/square\.site\/appointments\/?$/.test(h), `${path}: ${h} is the dead booking URL; use ${LIVE_BOOKING_URL}`);
+    }
   }
   await page.close();
 });
