@@ -141,6 +141,17 @@ the normal GitHub Pages build from `main`. Keep `.vscode/sftp.json` local only.
 
 ---
 
+## 🔄 Square Catalog Sync & Operations
+
+Square is the source of truth for products. Changes reach the site automatically (webhooks + scheduled reconciliation).
+
+- Store owner guide: [docs/operations/store-owner-guide.md](docs/operations/store-owner-guide.md)
+- Engineering runbook (deploy, config names, monitoring, rollback): [docs/operations/square-sync-runbook.md](docs/operations/square-sync-runbook.md)
+- Customer email reconciliation: [docs/operations/customer-email-reconciliation.md](docs/operations/customer-email-reconciliation.md)
+- Tests: `npm test` (PHP sync tests + build + browser tests, synthetic data only)
+
+---
+
 ## ✨ Built With Intention
 
 Created in partnership with **SmashPro Digital**  
