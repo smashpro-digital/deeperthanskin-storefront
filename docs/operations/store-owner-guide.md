@@ -49,7 +49,7 @@ Refresh the page to see the change. If something still looks wrong after 30 minu
 
 ## 4. Bookings and appointments
 
-- The website's **Book** buttons open your **Square Appointments** booking page (`deeper-than-skin-llc.square.site/appointments`).
+- The website's **Book** buttons open your **Square Appointments** booking page (`deeper-than-skin-llc.square.site/s/appointments`).
 - Manage **services, availability, hours, staff and cancellations in Square Appointments**. The website never changes them.
 - If you ever move to a different booking page address, tell SmashPro Digital so the button can be updated.
 

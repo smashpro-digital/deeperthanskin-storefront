@@ -1,0 +1,29 @@
+name: Compare Square Online shop with storefront (read-only)
+
+# Diagnostic for issue #23: lists products on the owner's public Square
+# Online shop that the Astro storefront does not show, and vice versa.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/**"]
+    paths:
+      - scripts/compare-square-online.mjs
+      - .github/workflows/compare-square-online.yml
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Compare catalogs
+        run: node scripts/compare-square-online.mjs

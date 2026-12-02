@@ -1,4 +1,5 @@
 ---
+import { SQUARE_BOOKING_URL } from "../lib/booking";
 import "../styles/global.css";
 
 type Props = {
@@ -25,7 +26,7 @@ const u = (path: string): string => {
 };
 
 const LINKS = {
-  book: "https://deeper-than-skin-llc.square.site/appointments",
+  book: SQUARE_BOOKING_URL,
   community: "https://returntothegarden.co",
   squareShop: "https://deeper-than-skin-llc.square.site/s/shop",
 };

@@ -1,0 +1,30 @@
+name: Production verification (read-only)
+
+# Read-only checks of the live storefront, booking page and commerce API
+# (scripts/verify-production.mjs). No signups, emails, orders or writes;
+# output contains public catalog data and status codes only.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/**"]
+    paths:
+      - scripts/verify-production.mjs
+      - .github/workflows/production-verify.yml
+  workflow_run:
+    workflows: ["Deploy Astro to GitHub Pages"]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Verify production
+        run: node scripts/verify-production.mjs
