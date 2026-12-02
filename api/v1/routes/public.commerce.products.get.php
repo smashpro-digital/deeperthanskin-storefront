@@ -53,6 +53,40 @@ function product_slugify(string $s): string {
   return $s !== "" ? $s : "product";
 }
 
+function product_db_text(?string $value): ?string {
+  if (!is_string($value)) return null;
+
+  $value = trim($value);
+  if ($value === "") return null;
+
+  // Some legacy MySQL text columns reject 4-byte Unicode characters.
+  // Strip those for DB writes so one decorated Square item cannot block sync.
+  $clean = preg_replace('/[\x{10000}-\x{10FFFF}]/u', '', $value);
+  if (!is_string($clean)) $clean = $value;
+
+  $clean = trim($clean);
+  return $clean !== "" ? $clean : null;
+}
+
+function product_db_name(?string $value): ?string {
+  $clean = product_db_text($value);
+  if ($clean === null) return null;
+
+  $clean = preg_replace('/\p{So}/u', '', $clean);
+  if (!is_string($clean)) $clean = product_db_text($value) ?? "";
+
+  $ascii = @iconv("UTF-8", "ASCII//TRANSLIT//IGNORE", $clean);
+  if (is_string($ascii) && trim($ascii) !== "") {
+    $clean = $ascii;
+  }
+
+  $clean = preg_replace('/[^\x20-\x7E]/', '', $clean);
+  if (!is_string($clean)) $clean = "";
+
+  $clean = trim(preg_replace('/\s+/u', ' ', $clean) ?? $clean);
+  return $clean !== "" ? $clean : null;
+}
+
 function normalize_slug(?string $s): ?string {
   if (!is_string($s)) return null;
   $s = trim($s);
@@ -154,7 +188,7 @@ function extract_variations_from_square_item(array $obj): array {
     $amount = is_array($priceMoney) ? ($priceMoney["amount"] ?? null) : null;
     $currency = is_array($priceMoney) ? ($priceMoney["currency"] ?? null) : null;
 
-    $name = isset($vd["name"]) ? trim((string)$vd["name"]) : "";
+    $name = product_db_name(isset($vd["name"]) ? (string)$vd["name"] : null) ?? "";
     if ($name === "") $name = "Regular";
 
     $sku = isset($vd["sku"]) ? trim((string)$vd["sku"]) : null;
@@ -179,6 +213,171 @@ function extract_variations_from_square_item(array $obj): array {
   }
 
   return $out;
+}
+
+function extract_category_ids_from_square_item_data(array $item): array {
+  $ids = [];
+
+  $categories = is_array($item["categories"] ?? null) ? $item["categories"] : [];
+  foreach ($categories as $c) {
+    if (!is_array($c)) continue;
+
+    $cid = trim((string)($c["id"] ?? ""));
+    if ($cid !== "") $ids[] = $cid;
+  }
+
+  $legacyCid = trim((string)($item["category_id"] ?? ""));
+  if ($legacyCid !== "") $ids[] = $legacyCid;
+
+  $categoryIds = is_array($item["category_ids"] ?? null) ? $item["category_ids"] : [];
+  foreach ($categoryIds as $cidRaw) {
+    $cid = is_string($cidRaw) ? trim($cidRaw) : "";
+    if ($cid !== "") $ids[] = $cid;
+  }
+
+  $reporting = $item["reporting_category"] ?? null;
+  if (is_array($reporting)) {
+    foreach (["id", "category_id"] as $key) {
+      $cid = trim((string)($reporting[$key] ?? ""));
+      if ($cid !== "") $ids[] = $cid;
+    }
+  }
+
+  foreach (["reporting_category_id", "reporting_category"] as $key) {
+    $cid = is_string($item[$key] ?? null) ? trim((string)$item[$key]) : "";
+    if ($cid !== "") $ids[] = $cid;
+  }
+
+  return array_values(array_unique($ids));
+}
+
+function square_category_item_objects(array $cfg, array $categoryIds): array {
+  $categoryIds = array_values(array_unique(array_filter($categoryIds, function ($v) {
+    return is_string($v) && trim($v) !== "";
+  })));
+
+  if (!$categoryIds) return [];
+
+  $searchResp = square_try_products($cfg, "POST", [
+    "/catalog/search-catalog-items",
+    "catalog/search-catalog-items",
+    "/v2/catalog/search-catalog-items",
+    "v2/catalog/search-catalog-items",
+  ], [
+    "category_ids" => $categoryIds,
+    "archived_state" => "ARCHIVED_STATE_NOT_ARCHIVED",
+    "limit" => 100,
+    "sort_order" => "ASC",
+  ]);
+
+  $searchedItems = $searchResp["items"] ?? [];
+  if (!is_array($searchedItems)) return [];
+
+  $ids = [];
+  foreach ($searchedItems as $item) {
+    if (!is_array($item)) continue;
+    if (($item["type"] ?? "") !== "ITEM") continue;
+
+    $id = trim((string)($item["id"] ?? ""));
+    if ($id !== "") $ids[] = $id;
+  }
+
+  $ids = array_values(array_unique($ids));
+  if (!$ids) return [];
+
+  try {
+    $batchResp = square_try_products($cfg, "POST", [
+      "/catalog/batch-retrieve",
+      "catalog/batch-retrieve",
+      "/v2/catalog/batch-retrieve",
+      "v2/catalog/batch-retrieve",
+    ], [
+      "object_ids" => $ids,
+      "include_related_objects" => false,
+    ]);
+
+    $batchObjects = $batchResp["objects"] ?? [];
+    if (is_array($batchObjects) && count($batchObjects) > 0) {
+      return array_values(array_filter($batchObjects, function ($obj) {
+        return is_array($obj) && (($obj["type"] ?? "") === "ITEM");
+      }));
+    }
+  } catch (Throwable $e) {
+    // Fall back to search result objects.
+  }
+
+  return $searchedItems;
+}
+
+function square_category_fallback_rows(array $cfg, array $objects): array {
+  $imageIds = [];
+
+  foreach ($objects as $obj) {
+    if (!is_array($obj)) continue;
+    $item = $obj["item_data"] ?? null;
+    if (!is_array($item)) continue;
+
+    foreach ((is_array($item["image_ids"] ?? null) ? $item["image_ids"] : []) as $iid) {
+      if (is_string($iid) && trim($iid) !== "") $imageIds[trim($iid)] = true;
+    }
+  }
+
+  $imageUrlMap = [];
+  $imageIdList = array_values(array_keys($imageIds));
+  foreach (array_chunk($imageIdList, 250) as $chunk) {
+    try {
+      $imgResp = square_try_products($cfg, "POST", [
+        "/catalog/batch-retrieve",
+        "catalog/batch-retrieve",
+        "/v2/catalog/batch-retrieve",
+        "v2/catalog/batch-retrieve",
+      ], [
+        "object_ids" => $chunk,
+        "include_related_objects" => false,
+      ]);
+
+      foreach (($imgResp["objects"] ?? []) as $imgObj) {
+        if (!is_array($imgObj) || (($imgObj["type"] ?? "") !== "IMAGE")) continue;
+        $iid = trim((string)($imgObj["id"] ?? ""));
+        $url = trim((string)($imgObj["image_data"]["url"] ?? ""));
+        if ($iid !== "" && $url !== "") $imageUrlMap[$iid] = $url;
+      }
+    } catch (Throwable $e) {
+      // Images are optional for fallback rows.
+    }
+  }
+
+  $rows = [];
+  foreach ($objects as $obj) {
+    if (!is_array($obj)) continue;
+    if (!empty($obj["is_deleted"]) || !empty($obj["is_archived"])) continue;
+
+    $itemId = trim((string)($obj["id"] ?? ""));
+    $item = $obj["item_data"] ?? null;
+    if ($itemId === "" || !is_array($item)) continue;
+
+    $name = product_db_name(isset($item["name"]) ? (string)$item["name"] : null) ?? "";
+    if ($name === "") continue;
+
+    $best = extract_best_variation_from_square_item($obj);
+    $imageIdsForItem = is_array($item["image_ids"] ?? null) ? $item["image_ids"] : [];
+    $primaryImageId = isset($imageIdsForItem[0]) && is_string($imageIdsForItem[0]) ? trim($imageIdsForItem[0]) : "";
+
+    $rows[] = [
+      "id" => $itemId,
+      "name" => $name,
+      "description" => product_db_text(isset($item["description"]) ? (string)$item["description"] : null) ?? "",
+      "image_url" => $primaryImageId !== "" ? ($imageUrlMap[$primaryImageId] ?? null) : null,
+      "variation_id" => $best["variation_id"],
+      "price_amount" => $best["amount"],
+      "currency_code" => $best["currency"],
+      "is_active" => 1,
+      "is_deleted" => 0,
+      "raw_json" => json_encode($obj, JSON_UNESCAPED_SLASHES),
+    ];
+  }
+
+  return $rows;
 }
 
 function resolve_variation_id_for_response(?string $dbVariationId, string $itemId, ?string $rawJson): ?string {
@@ -310,67 +509,117 @@ function commerce_category_ids_from_cfg_products(array $cfg, string $categorySlu
   return [];
 }
 
+function product_env_value(string $appSlug, string $key, string $default = ""): string {
+  $prefixed = commerce_env($appSlug, $key, "");
+  if ($prefixed !== "") return $prefixed;
+
+  $raw = getenv($key);
+  if ($raw === false) return $default;
+
+  $raw = is_string($raw) ? trim($raw) : "";
+  return $raw !== "" ? $raw : $default;
+}
+
+function product_market_category_env(string $appSlug, string $categorySlug): array {
+  $categorySlug = product_slugify($categorySlug);
+
+  if ($categorySlug === "market") {
+    return [
+      "id" => product_env_value($appSlug, "MARKET_CATEGORY_ID", ""),
+      "name" => product_env_value($appSlug, "MARKET_CATEGORY_NAME", "Market"),
+    ];
+  }
+
+  if ($categorySlug === "featured-market-drinks" || $categorySlug === "featured-drinks") {
+    return [
+      "id" => product_env_value($appSlug, "FEATURED_MARKET_CATEGORY_ID", ""),
+      "name" => product_env_value($appSlug, "FEATURED_MARKET_CATEGORY_NAME", "Featured Drinks"),
+    ];
+  }
+
+  if ($categorySlug === "lake-carolina-market") {
+    return [
+      "id" => product_env_value($appSlug, "LAKE_CAROLINA_MARKET_CATEGORY_ID", ""),
+      "name" => "Lake Carolina Market",
+    ];
+  }
+
+  if ($categorySlug === "soda-city-market") {
+    return [
+      "id" => product_env_value($appSlug, "SODA_CITY_MARKET_CATEGORY_ID", ""),
+      "name" => "Soda City Market",
+    ];
+  }
+
+  return ["id" => "", "name" => ""];
+}
+
 /**
- * Resolve category slug to Square category IDs.
+ * Resolve category slug/name/id to Square category IDs.
  * Includes descendants so a parent category like "market" returns:
  * - Market
  * - Lake Carolina Market
  */
-function commerce_category_ids_from_db_products(string $appSlug, string $categorySlug): array {
+function commerce_category_ids_from_db_products(
+  string $appSlug,
+  string $categorySlug,
+  ?string $categoryName = null,
+  ?string $categoryId = null
+): array {
   $stmt = db()->prepare("
     SELECT
       square_category_id,
-      parent_square_category_id
+      parent_square_category_id,
+      name,
+      slug
     FROM spd_square_categories
     WHERE app_slug = :app
-      AND slug = :slug
-      AND is_active = 1
-      AND is_deleted = 0
-    LIMIT 1
-  ");
-
-  $stmt->execute([
-    ":app" => $appSlug,
-    ":slug" => $categorySlug,
-  ]);
-
-  $root = $stmt->fetch(PDO::FETCH_ASSOC);
-  if (!$root) return [];
-
-  $rootId = trim((string)($root["square_category_id"] ?? ""));
-  if ($rootId === "") return [];
-
-  $allStmt = db()->prepare("
-    SELECT
-      square_category_id,
-      parent_square_category_id
-    FROM spd_square_categories
-    WHERE app_slug = :app
-      AND is_active = 1
       AND is_deleted = 0
   ");
 
-  $allStmt->execute([":app" => $appSlug]);
-  $rows = $allStmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+  $stmt->execute([":app" => $appSlug]);
+  $rows = $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
 
+  $targetSlug = product_slugify($categorySlug);
+  $targetNameSlug = is_string($categoryName) && trim($categoryName) !== ""
+    ? product_slugify($categoryName)
+    : "";
+  $targetId = is_string($categoryId) ? trim($categoryId) : "";
+
+  $rootIds = [];
   $childrenByParent = [];
 
   foreach ($rows as $r) {
     $id = trim((string)($r["square_category_id"] ?? ""));
     $parent = trim((string)($r["parent_square_category_id"] ?? ""));
+    $slug = product_slugify((string)($r["slug"] ?? ""));
+    $nameSlug = product_slugify((string)($r["name"] ?? ""));
 
-    if ($id === "" || $parent === "") continue;
+    if ($id === "") continue;
 
-    if (!isset($childrenByParent[$parent])) {
-      $childrenByParent[$parent] = [];
+    if ($parent !== "") {
+      if (!isset($childrenByParent[$parent])) {
+        $childrenByParent[$parent] = [];
+      }
+
+      $childrenByParent[$parent][] = $id;
     }
 
-    $childrenByParent[$parent][] = $id;
+    $matchesId = $targetId !== "" && hash_equals($targetId, $id);
+    $matchesSlug = $targetSlug !== "" && ($slug === $targetSlug || $nameSlug === $targetSlug);
+    $matchesName = $targetNameSlug !== "" && ($nameSlug === $targetNameSlug || $slug === $targetNameSlug);
+
+    if ($matchesId || $matchesSlug || $matchesName) {
+      $rootIds[] = $id;
+    }
   }
 
-  $ids = [$rootId];
-  $queue = [$rootId];
-  $seen = [$rootId => true];
+  $rootIds = array_values(array_unique($rootIds));
+  if (!$rootIds) return [];
+
+  $ids = $rootIds;
+  $queue = $rootIds;
+  $seen = array_fill_keys($rootIds, true);
 
   while ($queue) {
     $current = array_shift($queue);
@@ -388,15 +637,35 @@ function commerce_category_ids_from_db_products(string $appSlug, string $categor
   return array_values(array_unique($ids));
 }
 
-function commerce_resolve_category_ids_products(array $cfg, string $appSlug, string $categorySlug): array {
+function commerce_resolve_category_ids_products(
+  array $cfg,
+  string $appSlug,
+  string $categorySlug,
+  ?string $categoryName = null,
+  ?string $categoryId = null
+): array {
+  $env = product_market_category_env($appSlug, $categorySlug);
+  $categoryName = is_string($categoryName) && trim($categoryName) !== ""
+    ? trim($categoryName)
+    : (string)($env["name"] ?? "");
+  $categoryId = is_string($categoryId) && trim($categoryId) !== ""
+    ? trim($categoryId)
+    : (string)($env["id"] ?? "");
+
   try {
-    $ids = commerce_category_ids_from_db_products($appSlug, $categorySlug);
+    $ids = commerce_category_ids_from_db_products($appSlug, $categorySlug, $categoryName, $categoryId);
     if (count($ids) > 0) return $ids;
   } catch (Throwable $e) {
     // fallback below
   }
 
-  return commerce_category_ids_from_cfg_products($cfg, $categorySlug);
+  $ids = [];
+  if ($categoryId !== "") $ids[] = $categoryId;
+  $ids = array_merge($ids, commerce_category_ids_from_cfg_products($cfg, $categorySlug));
+
+  return array_values(array_unique(array_filter($ids, function ($v) {
+    return is_string($v) && trim($v) !== "";
+  })));
 }
 
 function load_category_meta_map(string $appSlug): array {
@@ -407,12 +676,11 @@ function load_category_meta_map(string $appSlug): array {
       SELECT
         square_category_id,
         name,
-        slug,
-        parent_square_category_id
-      FROM spd_square_categories
-      WHERE app_slug = :app
-        AND is_active = 1
-        AND is_deleted = 0
+      slug,
+      parent_square_category_id
+    FROM spd_square_categories
+    WHERE app_slug = :app
+      AND is_deleted = 0
     ");
 
     $stmt->execute([":app" => $appSlug]);
@@ -759,7 +1027,17 @@ $categorySlugFilter = $_GET["category_slug"] ?? null;
 $categorySlugFilter = is_string($categorySlugFilter) ? trim($categorySlugFilter) : null;
 if ($categorySlugFilter === "") $categorySlugFilter = null;
 
-$effectiveCategorySlug = normalize_slug($categorySlugFilter ?: $categorySlug);
+$categoryNameFilter = $_GET["category_name"] ?? null;
+$categoryNameFilter = is_string($categoryNameFilter) ? trim($categoryNameFilter) : null;
+if ($categoryNameFilter === "") $categoryNameFilter = null;
+
+$categoryIdFilter = $_GET["category_id"] ?? null;
+$categoryIdFilter = is_string($categoryIdFilter) ? trim($categoryIdFilter) : null;
+if ($categoryIdFilter === "") $categoryIdFilter = null;
+
+$effectiveCategorySlug = normalize_slug($categorySlugFilter ?: $categorySlug ?: $categoryNameFilter ?: $categoryIdFilter);
+$effectiveCategoryName = $categoryNameFilter;
+$effectiveCategoryId = $categoryIdFilter;
 $syncDb = ((int)($_GET["sync_db"] ?? 0) === 1);
 
 /* Optional Square sync */
@@ -767,10 +1045,14 @@ $syncReport = [
   "attempted" => $syncDb,
   "ok" => true,
   "fetched" => 0,
+  "category_search_fetched" => 0,
+  "category_search_items" => [],
   "upserted" => 0,
   "variations_upserted" => 0,
   "category_links_upserted" => 0,
   "images_upserted" => 0,
+  "item_errors" => 0,
+  "item_error_samples" => [],
   "error" => null,
 ];
 
@@ -811,6 +1093,104 @@ if ($syncDb) {
     } while (is_string($cursor) && $cursor !== "");
 
     $syncReport["fetched"] = count($objects);
+
+    $explicitCategoryIdsByItemId = [];
+    if ($effectiveCategorySlug !== null) {
+      try {
+        $syncCategoryIds = commerce_resolve_category_ids_products(
+          $cfg,
+          (string)($cfg["app_slug"] ?? $appSlug),
+          $effectiveCategorySlug,
+          $effectiveCategoryName,
+          $effectiveCategoryId
+        );
+
+        if (count($syncCategoryIds) > 0) {
+          $searchResp = square_try_products($cfg, "POST", [
+            "/catalog/search-catalog-items",
+            "catalog/search-catalog-items",
+            "/v2/catalog/search-catalog-items",
+            "v2/catalog/search-catalog-items",
+          ], [
+            "category_ids" => array_values($syncCategoryIds),
+            "archived_state" => "ARCHIVED_STATE_NOT_ARCHIVED",
+            "limit" => 100,
+            "sort_order" => "ASC",
+          ]);
+
+          $searchedItems = $searchResp["items"] ?? [];
+          if (is_array($searchedItems)) {
+            $seenObjectIds = [];
+            foreach ($objects as $existingObj) {
+              if (is_array($existingObj) && is_string($existingObj["id"] ?? null)) {
+                $seenObjectIds[$existingObj["id"]] = true;
+              }
+            }
+
+            $searchedItemIds = [];
+            foreach ($searchedItems as $searchedItem) {
+              if (!is_array($searchedItem)) continue;
+              if (($searchedItem["type"] ?? "") !== "ITEM") continue;
+
+              $searchedItemId = trim((string)($searchedItem["id"] ?? ""));
+              if ($searchedItemId === "") continue;
+              $searchedItemIds[] = $searchedItemId;
+
+              if (count($syncReport["category_search_items"]) < 5) {
+                $searchedData = $searchedItem["item_data"] ?? [];
+                $syncReport["category_search_items"][] = [
+                  "id" => $searchedItemId,
+                  "name" => product_db_name(is_array($searchedData) && isset($searchedData["name"]) ? (string)$searchedData["name"] : "") ?? "",
+                ];
+              }
+
+              $explicitCategoryIdsByItemId[$searchedItemId] = array_values($syncCategoryIds);
+            }
+
+            $itemsToMerge = $searchedItems;
+            $searchedItemIds = array_values(array_unique($searchedItemIds));
+
+            if (count($searchedItemIds) > 0) {
+              try {
+                $batchResp = square_try_products($cfg, "POST", [
+                  "/catalog/batch-retrieve",
+                  "catalog/batch-retrieve",
+                  "/v2/catalog/batch-retrieve",
+                  "v2/catalog/batch-retrieve",
+                ], [
+                  "object_ids" => $searchedItemIds,
+                  "include_related_objects" => false,
+                ]);
+
+                $batchObjects = $batchResp["objects"] ?? [];
+                if (is_array($batchObjects) && count($batchObjects) > 0) {
+                  $itemsToMerge = $batchObjects;
+                }
+              } catch (Throwable $e) {
+                // Fall back to the search result objects.
+              }
+            }
+
+            foreach ($itemsToMerge as $searchedItem) {
+              if (!is_array($searchedItem)) continue;
+              if (($searchedItem["type"] ?? "") !== "ITEM") continue;
+
+              $searchedItemId = trim((string)($searchedItem["id"] ?? ""));
+              if ($searchedItemId === "") continue;
+
+              if (!isset($seenObjectIds[$searchedItemId])) {
+                $objects[] = $searchedItem;
+                $seenObjectIds[$searchedItemId] = true;
+              }
+            }
+
+            $syncReport["category_search_fetched"] = count($searchedItems);
+          }
+        }
+      } catch (Throwable $e) {
+        // Non-fatal. Catalog list sync still handles normal category links.
+      }
+    }
 
     $pdo = db();
 
@@ -1050,11 +1430,11 @@ if ($syncDb) {
 
       if ($itemId === "" || !is_array($item)) continue;
 
-      $name = trim((string)($item["name"] ?? ""));
+      try {
+      $name = product_db_name(isset($item["name"]) ? (string)$item["name"] : null) ?? "";
       if ($name === "") continue;
 
-      $description = isset($item["description"]) ? trim((string)$item["description"]) : null;
-      if ($description === "") $description = null;
+      $description = product_db_text(isset($item["description"]) ? (string)$item["description"] : null);
 
       $slug = product_slugify($name);
       $best = extract_best_variation_from_square_item($obj);
@@ -1139,15 +1519,16 @@ if ($syncDb) {
         ":item" => $itemId,
       ]);
 
-      $cats = is_array($item["categories"] ?? null) ? $item["categories"] : [];
+      $categoryLinkIds = array_merge(
+        extract_category_ids_from_square_item_data($item),
+        $explicitCategoryIdsByItemId[$itemId] ?? []
+      );
+      $categoryLinkIds = array_values(array_unique(array_filter($categoryLinkIds, function ($v) {
+        return is_string($v) && trim($v) !== "";
+      })));
       $primaryDone = false;
 
-      foreach ($cats as $c) {
-        if (!is_array($c)) continue;
-
-        $cid = trim((string)($c["id"] ?? ""));
-        if ($cid === "") continue;
-
+      foreach ($categoryLinkIds as $cid) {
         $stmtLink->execute([
           ":app_slug" => $appSlug,
           ":square_item_id" => $itemId,
@@ -1157,20 +1538,6 @@ if ($syncDb) {
 
         $primaryDone = true;
         $syncReport["category_links_upserted"]++;
-      }
-
-      if (!$primaryDone) {
-        $legacyCid = trim((string)($item["category_id"] ?? ""));
-        if ($legacyCid !== "") {
-          $stmtLink->execute([
-            ":app_slug" => $appSlug,
-            ":square_item_id" => $itemId,
-            ":square_category_id" => $legacyCid,
-            ":is_primary" => 1,
-          ]);
-
-          $syncReport["category_links_upserted"]++;
-        }
       }
 
       $pdo->prepare("
@@ -1193,9 +1560,7 @@ if ($syncDb) {
 
         if (is_array($imgObj)) {
           $candidateAlt = $imgObj["image_data"]["caption"] ?? null;
-          if (is_string($candidateAlt) && trim($candidateAlt) !== "") {
-            $altText = trim($candidateAlt);
-          }
+          $altText = product_db_text(is_string($candidateAlt) ? $candidateAlt : null);
         }
 
         $stmtImage->execute([
@@ -1211,6 +1576,17 @@ if ($syncDb) {
 
         $syncReport["images_upserted"]++;
       }
+      } catch (Throwable $itemSyncError) {
+        $syncReport["item_errors"]++;
+        if (count($syncReport["item_error_samples"]) < 3) {
+          $rawName = isset($item["name"]) ? (string)$item["name"] : "";
+          $syncReport["item_error_samples"][] = [
+            "item_id" => $itemId,
+            "name" => product_db_name($rawName) ?? "",
+            "error" => $itemSyncError->getMessage(),
+          ];
+        }
+      }
     }
 
     $syncReport["ok"] = true;
@@ -1224,11 +1600,19 @@ $categoryIds = [];
 
 if ($effectiveCategorySlug !== null) {
   $effectiveApp = (string)($cfg["app_slug"] ?? $appSlug);
-  $categoryIds = commerce_resolve_category_ids_products($cfg, $effectiveApp, $effectiveCategorySlug);
+  $categoryIds = commerce_resolve_category_ids_products(
+    $cfg,
+    $effectiveApp,
+    $effectiveCategorySlug,
+    $effectiveCategoryName,
+    $effectiveCategoryId
+  );
 
   if (count($categoryIds) === 0) {
     json_fail("Unknown category (no mapping in DB or category_map)", 400, [
       "category" => $effectiveCategorySlug,
+      "category_name" => $effectiveCategoryName,
+      "category_id" => $effectiveCategoryId,
       "hint" => "Sync categories into spd_square_categories or set category_map in spd_commerce_apps.",
     ]);
   }
@@ -1292,6 +1676,14 @@ try {
   }
 
   $rows = $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+
+  if (!$rows && $effectiveCategorySlug !== null && count($categoryIds) > 0) {
+    try {
+      $rows = square_category_fallback_rows($cfg, square_category_item_objects($cfg, $categoryIds));
+    } catch (Throwable $e) {
+      $rows = [];
+    }
+  }
 } catch (Throwable $e) {
   json_fail("Product query failed", 500, [
     "details" => $e->getMessage(),
@@ -1498,6 +1890,7 @@ json_ok([
   "app_slug" => $cfg["app_slug"] ?? $appSlug,
   "mode" => "db-first",
   "category" => $effectiveCategorySlug,
+  "category_name" => $effectiveCategoryName,
   "category_ids" => $categoryIds,
   "count" => count($normalized),
   "items" => $normalized,
