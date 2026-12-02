@@ -376,3 +376,27 @@ test("category page regression (issue #23 screenshot): new items added to an exi
     WHERE pc.square_category_id = 'CAT_SEAMOSS' AND p.is_active = 1 AND p.is_deleted = 0 ORDER BY p.square_item_id");
   assert_same(["ITEM_SM_CROWN", "ITEM_SM_OCEAN", "ITEM_SM_OLD", "ITEM_SM_ROYAL", "ITEM_SM_SAPPHIRE"], $linked);
 });
+
+test("location guard: a wrong location ID does not empty the storefront", function () {
+  $pdo = make_db(); $sq = new FakeSquare();
+  for ($i = 1; $i <= 6; $i++) {
+    $sq->putItem("ITEM_$i", "Synthetic $i", [["id" => "VAR_$i", "price" => 100]], ["all_locations" => false, "location_ids" => ["REAL_ONLINE_LOC"]]);
+  }
+  [$runner] = make_runner($pdo, $sq, "WRONG_LOC");
+  $res = $runner->fullSync("test");
+  assert_same("warning", $res["status"]);
+  assert_true(!empty($res["stats"]["location_filter_ignored"]));
+  assert_same(6, $res["stats"]["items_hidden_by_location"]);
+  assert_same(6, count(col($pdo, "SELECT id FROM spd_square_products WHERE is_active = 1")), "products stay visible");
+
+  $res = $runner->fullSync("manual", ["allow_location_hiding" => true]);
+  assert_same(0, count(col($pdo, "SELECT id FROM spd_square_products WHERE is_active = 1")), "explicit confirmation applies it");
+});
+
+test("diagnostics: visible items with no category are counted", function () {
+  $pdo = make_db(); $sq = new FakeSquare(); seed_basic($sq);
+  $sq->putItem("ITEM_NOCAT", "Uncategorized", [["id" => "VAR_NOCAT", "price" => 100]]);
+  [$runner] = make_runner($pdo, $sq);
+  $res = $runner->fullSync("test");
+  assert_same(1, $res["stats"]["items_without_category"]);
+});

@@ -47,7 +47,7 @@ final class CatalogSyncRunner
   }
 
   /**
-   * @param array{allow_mass_removal?:bool} $options
+   * @param array{allow_mass_removal?:bool, allow_location_hiding?:bool} $options
    * @return array<string, mixed>
    */
   public function fullSync(string $trigger, array $options = []): array
@@ -154,11 +154,37 @@ final class CatalogSyncRunner
         $raw[$img["id"]] = $img["raw_json"];
       }
 
+      // Location consistency guard: if the configured location would hide
+      // most otherwise-sellable items, the setting is almost certainly wrong
+      // (e.g. not the location the owner sells online from). Do not empty the
+      // storefront; ignore the location for this run and raise a warning.
+      $itemLocation = $this->locationId;
+      if ($itemLocation !== null && empty($options["allow_location_hiding"])) {
+        $sellable = 0;
+        $hiddenByLocation = 0;
+        foreach ($items as $obj) {
+          $any = CatalogMapper::mapItem($obj, null);
+          if ($any === null || !$any["is_visible"]) continue;
+          $sellable++;
+          $here = CatalogMapper::mapItem($obj, $itemLocation);
+          if ($here !== null && !$here["is_visible"]) $hiddenByLocation++;
+        }
+        $stats["items_hidden_by_location"] = $hiddenByLocation;
+        if ($hiddenByLocation > max(3, (int)ceil($sellable * 0.5))) {
+          $itemLocation = null;
+          $stats["location_filter_ignored"] = true;
+          $stats["warnings"][] = "Configured Square location would hide {$hiddenByLocation} of {$sellable} sellable items. "
+            . "Location filter ignored for this run; check the location ID (or confirm with allow_location_hiding).";
+        }
+      }
+
       // Items
       $seenItems = [];
+      $stats["items_without_category"] = 0;
       foreach ($items as $obj) {
-        $item = CatalogMapper::mapItem($obj, $this->locationId);
+        $item = CatalogMapper::mapItem($obj, $itemLocation);
         if ($item === null) continue;
+        if ($item["is_visible"] && count($item["category_ids"]) === 0) $stats["items_without_category"]++;
         $seenItems[$item["square_item_id"]] = true;
         try {
           $outcome = $this->repo->writeItem($this->app, $item, $urls, $captions, $raw);

@@ -117,6 +117,9 @@ Use any of these:
 | `failed`: "Square returned no catalog items" | Wrong token or environment. The storefront is protected and kept as is |
 | `warning`: "Removal withheld" | Many items vanished at once. Confirm with the owner, then re-run with `allow_mass_removal=1` |
 | Items hidden with `not_at_location` | Location ID mismatch, or item not enabled at the online location |
+| `warning`: "Configured Square location would hide N of M sellable items" | The location ID doesn't match where the owner's items are sold. The location filter was ignored so the site stays populated. Fix the location ID. Use `allow_location_hiding=1` only if the hiding is intended |
+| `items_without_category` > 0 | Items with no Square category show in Shop/search but on no category page. The owner assigns a category in Square |
+| A category page misses new items | The new items may sit under a differently named Square category (e.g. "Sea Moss Gels" vs "Sea Moss Gel"). Compare category names in Square against the page slug |
 | Items hidden with `no_fixed_price` | Variable-price items cannot be sold online. The owner sets a price |
 | Webhook returns 503 | Signature key or URL not configured |
 | Webhook returns 401 | `COMMERCE_<APP>_WEBHOOK_URL` does not exactly match Square's URL, or wrong key |

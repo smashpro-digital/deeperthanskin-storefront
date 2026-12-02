@@ -52,6 +52,7 @@ if (!in_array($trigger, ["schedule", "manual", "cron"], true)) $trigger = "manua
 
 $result = square_sync_runner($appSlug, $cfg)->fullSync($trigger, [
   "allow_mass_removal" => ((string)($_GET["allow_mass_removal"] ?? "") === "1"),
+  "allow_location_hiding" => ((string)($_GET["allow_location_hiding"] ?? "") === "1"),
 ]);
 
 // Optional legacy step: services are still mirrored by their own endpoint.
