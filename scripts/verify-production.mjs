@@ -84,6 +84,7 @@ async function main() {
     "https://deeper-than-skin-llc.square.site/",
     "https://deeper-than-skin-llc.square.site/s/appointments",
     "https://deeper-than-skin-llc.square.site/s/shop",
+    "https://deeper-than-skin-llc.square.site/s/zz-control-nonexistent-page",
   ]) {
     try {
       const r = await get(u, { headers: { "User-Agent": UA, Accept: "text/html" } });
