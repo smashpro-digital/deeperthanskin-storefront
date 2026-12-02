@@ -1,4 +1,5 @@
 ---
+import { fetchCatalogJson, listFrom } from "../../lib/buildCatalog";
 import BaseLayout from "../../layouts/BaseLayout.astro";
 import BeverageQuestionnaire from "../../components/BeverageQuestionnaire.astro";
 import MarketPulse from "../../components/MarketPulse.astro";
@@ -58,7 +59,7 @@ const LAKE_CAROLINA_MARKET_CATEGORY_NAME = "Lake Carolina Market";
 const SODA_CITY_MARKET_CATEGORY_NAME = "Soda City Market";
 
 export async function getStaticPaths() {
-  const slugs = [
+  const slugs: string[] = [
     "market",
     "lake-carolina-market",
     "skincare",
@@ -79,6 +80,14 @@ export async function getStaticPaths() {
     "wellness-bundles",
     "skincare-bundles",
   ];
+
+  // Categories created in Square get a page on the next build (scheduled
+  // rebuilds run daily, see .github/workflows/deploy.yml).
+  const data = await fetchCatalogJson("public/commerce/categories");
+  for (const c of listFrom(data, "categories", "items")) {
+    const slug = String(c?.slug || "").trim().toLowerCase();
+    if (slug && /^[a-z0-9-]+$/.test(slug)) slugs.push(slug);
+  }
 
   return Array.from(new Set(slugs)).map((slug) => ({ params: { slug } }));
 }
