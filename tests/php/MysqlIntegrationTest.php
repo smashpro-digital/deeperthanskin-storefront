@@ -101,3 +101,28 @@ test("mysql: full sync after migration hides archived/removed items and records 
   assert_true($repo->recordWebhookEvent(APP, "evt-x", "catalog.version.updated", true, "{}"));
   assert_true(!$repo->recordWebhookEvent(APP, "evt-x", "catalog.version.updated", true, "{}"));
 });
+
+test("mysql: migration completes a pre-existing, incomplete webhook events table", function () {
+  $pdo = mysql_test_pdo();
+  if (!$pdo) { echo "       (skipped: TEST_MYSQL_DSN not set)\n"; return; }
+  // Legacy table shape: only some columns, no unique key, one existing row.
+  $pdo->exec("CREATE TABLE spd_square_webhook_events (id INT AUTO_INCREMENT PRIMARY KEY, event_id VARCHAR(128), status VARCHAR(20), created_at DATETIME) ENGINE=InnoDB");
+  $pdo->exec("INSERT INTO spd_square_webhook_events (event_id, status, created_at) VALUES ('old-1', 'logged', NOW())");
+  $repo = new CatalogRepository($pdo);
+  assert_true(count($repo->missingWebhookSchema()) > 0);
+
+  $r = $repo->applyMigrations("20261203");
+  assert_true(!in_array("spd_square_webhook_events", $r["created_tables"], true), "existing table kept");
+  assert_true($r["webhook_events_table"]["pre_existing"]);
+  assert_true($r["webhook_events_table"]["unique_key_added"]);
+  assert_same(1, $r["webhook_events_table"]["rows"], "existing row preserved");
+  assert_same([], $r["webhook_events_table"]["missing_columns_after"]);
+  assert_true(in_array("spd_square_webhook_events.payload_json", $r["added_columns"], true));
+
+  assert_true($repo->recordWebhookEvent(APP, "evt-new", "catalog.version.updated", true, "{}"));
+  assert_true(!$repo->recordWebhookEvent(APP, "evt-new", "catalog.version.updated", true, "{}"), "duplicate blocked by new unique key");
+
+  $r2 = $repo->applyMigrations("20261203");
+  assert_same([], $r2["added_columns"]);
+  assert_true($r2["webhook_events_table"]["unique_key_present"] ?? false);
+});

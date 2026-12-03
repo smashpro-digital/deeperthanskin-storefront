@@ -137,6 +137,44 @@ final class CatalogRepository
       $report["created_tables"][] = $t;
     }
 
+    // 2b. A webhook events table that already existed (from earlier work)
+    // may lack columns or the duplicate-protection key: complete it.
+    $report["webhook_events_table"] = ["pre_existing" => !in_array("spd_square_webhook_events", $report["created_tables"], true)];
+    if ($report["webhook_events_table"]["pre_existing"]) {
+      $defs = [
+        "app_slug" => "VARCHAR(50) NULL", "event_id" => "VARCHAR(128) NULL", "event_type" => "VARCHAR(80) NULL",
+        "signature_verified" => "TINYINT(1) NOT NULL DEFAULT 0", "received_at" => "DATETIME NULL",
+        "processed_at" => "DATETIME NULL", "status" => "VARCHAR(20) NULL", "attempts" => "INT NOT NULL DEFAULT 0",
+        "error" => "TEXT NULL", "payload_json" => "MEDIUMTEXT NULL",
+      ];
+      foreach ($defs as $c => $def) {
+        if ($columnExists("spd_square_webhook_events", $c)) continue;
+        $this->pdo->exec("ALTER TABLE `spd_square_webhook_events` ADD COLUMN `{$c}` {$def}");
+        $report["added_columns"][] = "spd_square_webhook_events.{$c}";
+      }
+      // Unique (app_slug, event_id) for idempotency, only if no duplicates exist.
+      $hasKey = false;
+      $idx = $this->pdo->query("SHOW INDEX FROM `spd_square_webhook_events`")->fetchAll(PDO::FETCH_ASSOC);
+      $uniq = [];
+      foreach ($idx as $r) if ((int)$r["Non_unique"] === 0) $uniq[$r["Key_name"]][(int)$r["Seq_in_index"]] = $r["Column_name"];
+      foreach ($uniq as $cols) { ksort($cols); if (array_values($cols) === ["app_slug", "event_id"]) $hasKey = true; }
+      if (!$hasKey) {
+        $dupes = (int)$this->pdo->query("SELECT COUNT(*) FROM (SELECT 1 FROM spd_square_webhook_events GROUP BY app_slug, event_id HAVING COUNT(*) > 1) d")->fetchColumn();
+        if ($dupes === 0) {
+          $this->pdo->exec("ALTER TABLE `spd_square_webhook_events` ADD UNIQUE KEY uq_webhook_event (app_slug, event_id)");
+          $report["webhook_events_table"]["unique_key_added"] = true;
+        } else {
+          $report["webhook_events_table"]["unique_key_added"] = false;
+          $report["webhook_events_table"]["duplicate_groups"] = $dupes;
+        }
+      } else {
+        $report["webhook_events_table"]["unique_key_added"] = false;
+        $report["webhook_events_table"]["unique_key_present"] = true;
+      }
+      $report["webhook_events_table"]["rows"] = $count("spd_square_webhook_events");
+    }
+    $report["webhook_events_table"]["missing_columns_after"] = $this->missingWebhookSchema();
+
     // 3. New columns.
     $columns = [
       ["spd_square_products", "last_synced_at", "DATETIME NULL"],
@@ -152,6 +190,27 @@ final class CatalogRepository
     }
 
     return $report;
+  }
+
+  /** Columns the webhook handler writes. Checked separately so an incomplete
+   *  legacy events table never blocks catalog syncs. */
+  public const WEBHOOK_EVENT_COLUMNS = [
+    "id", "app_slug", "event_id", "event_type", "signature_verified", "received_at",
+    "processed_at", "status", "attempts", "error", "payload_json",
+  ];
+
+  /** @return string[] missing webhook-event columns (all of them if the table is absent) */
+  public function missingWebhookSchema(): array
+  {
+    $missing = [];
+    foreach (self::WEBHOOK_EVENT_COLUMNS as $col) {
+      try {
+        $this->pdo->query("SELECT {$col} FROM spd_square_webhook_events LIMIT 0");
+      } catch (Throwable $e) {
+        $missing[] = $col;
+      }
+    }
+    return $missing;
   }
 
   /* ---------------------------------------------------------------
