@@ -430,3 +430,17 @@ test("visibility rules used by the live category fallback hide archived and off-
   }
   assert_same(["ITEM_OK"], $visible);
 });
+
+test("sync settings can come from the server-only config.php", function () {
+  require_once __DIR__ . "/../../api/lib/square_sync/factory.php";
+  if (!function_exists("load_local_config")) {
+    function load_local_config(): array {
+      return ["square_sync" => ["test-shop" => ["SYNC_TOKEN" => " from-config "]]];
+    }
+  }
+  assert_same("from-config", square_sync_env("test-shop", "SYNC_TOKEN"));
+  assert_same("", square_sync_env("test-shop", "WEBHOOK_URL"));
+  putenv("COMMERCE_TEST_SHOP_SYNC_TOKEN=from-env");
+  assert_same("from-env", square_sync_env("test-shop", "SYNC_TOKEN"), "environment wins");
+  putenv("COMMERCE_TEST_SHOP_SYNC_TOKEN");
+});

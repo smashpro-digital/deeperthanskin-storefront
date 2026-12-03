@@ -16,6 +16,9 @@ declare(strict_types=1);
  *   COMMERCE_<APP>_WEBHOOK_SIGNATURE_KEY   from the Square Developer Dashboard
  *   COMMERCE_<APP>_WEBHOOK_URL             exact notification URL registered in Square
  * The legacy SQUARE_APP_<APP>_<KEY> prefix is still accepted as a fallback.
+ * On shared hosting, prefer the server-only api/bootstrap/config.php:
+ *   "square_sync" => ["deeper-than-skin" => ["SYNC_TOKEN" => "...",
+ *     "WEBHOOK_SIGNATURE_KEY" => "...", "WEBHOOK_URL" => "..."]]
  */
 
 require_once __DIR__ . "/CatalogSyncRunner.php";
@@ -26,6 +29,14 @@ function square_sync_env(string $appSlug, string $key): string
   $slug = trim(strtoupper((string)preg_replace('/[^A-Z0-9]+/i', '_', $appSlug)), "_");
   foreach (["COMMERCE_{$slug}_", "SQUARE_APP_{$slug}_"] as $prefix) {
     $v = getenv($prefix . $key);
+    if (is_string($v) && trim($v) !== "") return trim($v);
+  }
+  // Server-only api/bootstrap/config.php (not in git, never uploaded by the
+  // deploy script, visible to both web requests and the cron CLI):
+  //   "square_sync" => ["deeper-than-skin" => ["SYNC_TOKEN" => "...", ...]]
+  if (function_exists("load_local_config")) {
+    $cfg = load_local_config();
+    $v = $cfg["square_sync"][$appSlug][$key] ?? null;
     if (is_string($v) && trim($v) !== "") return trim($v);
   }
   return "";

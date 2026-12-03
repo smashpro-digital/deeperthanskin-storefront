@@ -200,4 +200,16 @@ return [
     "create_log_tables" => false,
   ],
 
+  /* ===============================
+     Square catalog sync (issue #23)
+     Real values only in the server copy of this file.
+     =============================== */
+  "square_sync" => [
+    "deeper-than-skin" => [
+      "SYNC_TOKEN" => "",            // long random secret; same value as GitHub secret SQUARE_SYNC_TOKEN
+      "WEBHOOK_SIGNATURE_KEY" => "", // Square Developer Dashboard -> Webhooks -> subscription signature key
+      "WEBHOOK_URL" => "https://smashpro.app/api/v1/index.php?path=public/commerce/square/webhook&app_slug=deeper-than-skin",
+    ],
+  ],
+
 ];
