@@ -268,7 +268,7 @@ if ($sub === "/public/commerce/sync-status" && $method === "GET") {
 if ($sub === "/admin/commerce/customer-reconcile" && ($method === "GET" || $method === "POST")) {
   header("X-Route: admin.customer.reconcile");
   header("X-Correlation-Id: " . $correlationId);
-  require __DIR__ . "/routes/admin.customer.reconcile.get.php";
+  require __DIR__ . "/routes/commerce.customer-reconcile.php";
   exit;
 }
 
