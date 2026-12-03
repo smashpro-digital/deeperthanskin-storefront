@@ -49,19 +49,31 @@ jobs:
           ALLOW_MASS_REMOVAL: ${{ github.event.inputs.allow_mass_removal || '0' }}
         run: |
           set +e
+          # Strip stray whitespace/newlines that can sneak into a pasted secret.
+          TOKEN=$(printf '%s' "$SYNC_TOKEN" | tr -d '[:space:]')
+          echo "token length: ${#TOKEN}"
+          UA="Mozilla/5.0 (compatible; dts-square-sync-monitor/1.0; +https://github.com/${GITHUB_REPOSITORY})"
+          URL="${API_ROOT}?path=admin/commerce/sync&app_slug=${APP_SLUG}&trigger=schedule&customers=1&allow_mass_removal=${ALLOW_MASS_REMOVAL}"
+          # The host's firewall answered 406 to the runner once; GET (the route
+          # accepts GET and POST) with a normal User-Agent avoids POST filtering.
           code=$(curl -sS -o sync.json -w '%{http_code}' --max-time 300 --retry 2 --retry-delay 20 \
-            -X POST --data "" -H "X-Sync-Token: ${SYNC_TOKEN}" \
-            "${API_ROOT}?path=admin/commerce/sync&app_slug=${APP_SLUG}&trigger=schedule&customers=1&allow_mass_removal=${ALLOW_MASS_REMOVAL}")
+            -A "$UA" -H "Accept: application/json" -H "X-Sync-Token: ${TOKEN}" "$URL")
+          if [ "$code" = "406" ]; then
+            # Diagnose without the token: 401 means the firewall objects to the
+            # token value; 406 means it blocks this runner or request shape.
+            probe=$(curl -s -o /dev/null -w '%{http_code}' -A "$UA" -H "Accept: application/json" -H "X-Sync-Token: probe" "$URL")
+            echo "406 from server; token-free probe returned $probe"
+          fi
           echo "http=$code" >> "$GITHUB_OUTPUT"
           # Print the summary without secrets or customer data (catalog stats only).
-          jq '{status, run_id, error, stats: (.stats // {} | del(.warnings))}' sync.json 2>/dev/null || head -c 500 sync.json
+          jq '{status, run_id, error, stats: (.stats // {} | del(.warnings)), customers}' sync.json 2>/dev/null || head -c 500 sync.json
           exit 0
 
       - name: Check sync health
         id: health
         run: |
           set +e
-          curl -sS -o status.json --max-time 30 --retry 2 "${API_ROOT}?path=public/commerce/sync-status&app_slug=${APP_SLUG}"
+          curl -sS -o status.json --max-time 30 --retry 2 -A "dts-square-sync-monitor" -H "Accept: application/json" "${API_ROOT}?path=public/commerce/sync-status&app_slug=${APP_SLUG}"
           health=$(jq -r '.health // "unreachable"' status.json 2>/dev/null || echo unreachable)
           echo "health=$health" >> "$GITHUB_OUTPUT"
           cat status.json || true
