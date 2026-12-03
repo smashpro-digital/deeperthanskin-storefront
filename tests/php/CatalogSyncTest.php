@@ -453,4 +453,6 @@ test("names are stored as ASCII like the legacy sync (latin1 name columns)", fun
   assert_same("Creme Brulee Butter", CatalogMapper::dbName("Cr\u{E8}me Br\u{FB}l\u{E9}e Butter"));
   assert_same("4 for $30", CatalogMapper::dbName("4 for $30"));
   assert_same(null, CatalogMapper::dbName("\u{2728}"));
+  assert_same("Sovereign Sea Collection", CatalogMapper::dbName("Sovereign Sea\u{2122} Collection"));
+  assert_same("Hearts' Bloom - OEuvre", CatalogMapper::dbName("Hearts\u{2019} Bloom \u{2013} \u{0152}uvre"));
 });
