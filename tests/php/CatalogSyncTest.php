@@ -387,6 +387,8 @@ test("location guard: a wrong location ID does not empty the storefront", functi
   assert_same("warning", $res["status"]);
   assert_true(!empty($res["stats"]["location_filter_ignored"]));
   assert_same(6, $res["stats"]["items_hidden_by_location"]);
+  assert_same("WRONG_LOC", $res["stats"]["configured_location_id"]);
+  assert_same(["REAL_ONLINE_LOC"], $res["stats"]["location_hidden_items"][0]["present_at_location_ids"]);
   assert_same(6, count(col($pdo, "SELECT id FROM spd_square_products WHERE is_active = 1")), "products stay visible");
 
   $res = $runner->fullSync("manual", ["allow_location_hiding" => true]);
@@ -429,4 +431,28 @@ test("visibility rules used by the live category fallback hide archived and off-
     if ($m && $m["is_visible"]) $visible[] = $id;
   }
   assert_same(["ITEM_OK"], $visible);
+});
+
+test("sync settings can come from the server-only config.php", function () {
+  require_once __DIR__ . "/../../api/lib/square_sync/factory.php";
+  if (!function_exists("load_local_config")) {
+    function load_local_config(): array {
+      return ["square_sync" => ["test-shop" => ["SYNC_TOKEN" => " from-config "]]];
+    }
+  }
+  assert_same("from-config", square_sync_env("test-shop", "SYNC_TOKEN"));
+  assert_same("", square_sync_env("test-shop", "WEBHOOK_URL"));
+  putenv("COMMERCE_TEST_SHOP_SYNC_TOKEN=from-env");
+  assert_same("from-env", square_sync_env("test-shop", "SYNC_TOKEN"), "environment wins");
+  putenv("COMMERCE_TEST_SHOP_SYNC_TOKEN");
+});
+
+test("names are stored as ASCII like the legacy sync (latin1 name columns)", function () {
+  assert_same("Golden Veil Balm", CatalogMapper::dbName("\u{2728} Golden Veil Balm"));
+  assert_same("Sunrise Tonic", CatalogMapper::dbName("\u{2600}\u{FE0F} Sunrise Tonic"));
+  assert_same("Creme Brulee Butter", CatalogMapper::dbName("Cr\u{E8}me Br\u{FB}l\u{E9}e Butter"));
+  assert_same("4 for $30", CatalogMapper::dbName("4 for $30"));
+  assert_same(null, CatalogMapper::dbName("\u{2728}"));
+  assert_same("Sovereign Sea Collection", CatalogMapper::dbName("Sovereign Sea\u{2122} Collection"));
+  assert_same("Hearts' Bloom - OEuvre", CatalogMapper::dbName("Hearts\u{2019} Bloom \u{2013} \u{0152}uvre"));
 });

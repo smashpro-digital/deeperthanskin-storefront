@@ -79,6 +79,12 @@ try {
   $cfg = commerce_load_app_config($appSlug);
   $runner = square_sync_runner($appSlug, $cfg);
   $repo = new CatalogRepository(db());
+  $missingWebhookCols = $repo->missingWebhookSchema();
+  if ($missingWebhookCols) {
+    // 503 makes Square retry later; run the sync once with migrate=1 to fix.
+    error_log("[square.webhook] app={$appSlug} events table incomplete, missing: " . implode(",", $missingWebhookCols));
+    square_webhook_respond(503, ["ok" => false, "error" => "Webhook storage not ready"]);
+  }
   $isNew = $repo->recordWebhookEvent($appSlug, $eventId, $eventType, true, $raw);
 } catch (Throwable $e) {
   error_log("[square.webhook] app={$appSlug} event={$eventId} storage error: " . $e->getMessage());

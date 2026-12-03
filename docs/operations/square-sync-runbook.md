@@ -81,7 +81,7 @@ GitHub repository settings:
    **Do not use `scripts/deploy-api.sh --delete`.** The server hosts routes for other apps that are not in this repository.
 6. **First sync and verification:**
    ```
-   curl -X POST -H "X-Sync-Token: $TOKEN" "https://smashpro.app/api/v1/index.php?path=admin/commerce/sync&app_slug=deeper-than-skin"
+   curl -X POST --data "" -H "X-Sync-Token: $TOKEN" "https://smashpro.app/api/v1/index.php?path=admin/commerce/sync&app_slug=deeper-than-skin"
    ```
    Check `status`, `items_fetched`, `items_upserted` and `hidden_reasons`. A large `not_at_location` count means the location ID is wrong. If `items_deleted` is withheld, review the list before confirming with `allow_mass_removal=1`.
 7. **Add the hosting cron** (cPanel → Cron Jobs):
@@ -104,7 +104,7 @@ GitHub repository settings:
 ## Manual sync fallback
 
 Use any of these:
-- `curl -X POST -H "X-Sync-Token: …" "https://smashpro.app/api/v1/index.php?path=admin/commerce/sync&app_slug=deeper-than-skin"`
+- `curl -X POST --data "" -H "X-Sync-Token: …" "https://smashpro.app/api/v1/index.php?path=admin/commerce/sync&app_slug=deeper-than-skin"`
 - GitHub → Actions → "Square catalog sync" → **Run workflow**
 - SSH: `php api/cli/square-catalog-sync.php --app=deeper-than-skin`
 

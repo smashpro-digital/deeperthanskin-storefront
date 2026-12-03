@@ -12,7 +12,10 @@
     "deploy:api": "C:\\msys64\\usr\\bin\\bash.exe scripts/deploy-api.sh",
     "test:php": "php tests/php/run.php",
     "test:e2e": "node --test --test-concurrency=1 tests/e2e/storefront.e2e.mjs",
-    "test": "npm run test:php && npm run build && npm run test:e2e"
+    "test": "npm run test:php && npm run build && npm run test:e2e",
+    "backup:api": "C:\\msys64\\usr\\bin\\bash.exe scripts/backup-api.sh",
+    "upload:api-config": "C:\\msys64\\usr\\bin\\bash.exe scripts/upload-api-config.sh",
+    "sync:token": "node -e \"console.log(require('crypto').randomBytes(32).toString('hex'))\""
   },
   "dependencies": {
     "aos": "^2.3.4",

@@ -167,9 +167,23 @@ final class CatalogSyncRunner
           if ($any === null || !$any["is_visible"]) continue;
           $sellable++;
           $here = CatalogMapper::mapItem($obj, $itemLocation);
-          if ($here !== null && !$here["is_visible"]) $hiddenByLocation++;
+          if ($here !== null && !$here["is_visible"]) {
+            $hiddenByLocation++;
+            // Catalog names and location ids only (no customer data), so an
+            // operator can see which items a location setting hides.
+            if (count($stats["location_hidden_items"] ?? []) < 25) {
+              $stats["location_hidden_items"][] = [
+                "id" => $any["square_item_id"],
+                "name" => $any["name"],
+                "present_at_all_locations" => (bool)($obj["present_at_all_locations"] ?? true),
+                "present_at_location_ids" => array_values((array)($obj["present_at_location_ids"] ?? [])),
+                "absent_at_location_ids" => array_values((array)($obj["absent_at_location_ids"] ?? [])),
+              ];
+            }
+          }
         }
         $stats["items_hidden_by_location"] = $hiddenByLocation;
+        $stats["configured_location_id"] = $itemLocation;
         if ($hiddenByLocation > max(3, (int)ceil($sellable * 0.5))) {
           $itemLocation = null;
           $stats["location_filter_ignored"] = true;

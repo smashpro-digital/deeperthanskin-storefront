@@ -49,7 +49,7 @@ jobs:
         run: |
           set +e
           code=$(curl -sS -o sync.json -w '%{http_code}' --max-time 300 --retry 2 --retry-delay 20 \
-            -X POST -H "X-Sync-Token: ${SYNC_TOKEN}" \
+            -X POST --data "" -H "X-Sync-Token: ${SYNC_TOKEN}" \
             "${API_ROOT}?path=admin/commerce/sync&app_slug=${APP_SLUG}&trigger=schedule&allow_mass_removal=${ALLOW_MASS_REMOVAL}")
           echo "http=$code" >> "$GITHUB_OUTPUT"
           # Print the summary without secrets or customer data (catalog stats only).

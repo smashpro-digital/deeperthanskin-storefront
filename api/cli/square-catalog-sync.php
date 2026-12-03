@@ -21,7 +21,7 @@ require_once __DIR__ . "/../bootstrap/bootstrap.php";
 require_once __DIR__ . "/../bootstrap/commerce_tenant.php";
 require_once __DIR__ . "/../lib/square_sync/factory.php";
 
-$opts = getopt("", ["app:", "allow-mass-removal"]);
+$opts = getopt("", ["app:", "allow-mass-removal", "migrate"]);
 $app = isset($opts["app"]) ? trim((string)$opts["app"]) : "";
 if ($app === "") {
   fwrite(STDERR, "Usage: php square-catalog-sync.php --app=<app_slug> [--allow-mass-removal]\n");
@@ -29,6 +29,9 @@ if ($app === "") {
 }
 
 $cfg = commerce_load_app_config($app);
+if (array_key_exists("migrate", $opts)) {
+  echo json_encode(["migration" => (new CatalogRepository(db()))->applyMigrations()], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES), PHP_EOL;
+}
 $result = square_sync_runner($app, $cfg)->fullSync("cron", [
   "allow_mass_removal" => array_key_exists("allow-mass-removal", $opts),
 ]);
