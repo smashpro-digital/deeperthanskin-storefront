@@ -24,12 +24,12 @@ function mysql_test_pdo(): ?PDO
     sku VARCHAR(100) NULL, upc VARCHAR(100) NULL, price_amount INT NOT NULL, currency_code VARCHAR(3) NOT NULL,
     primary_image_url TEXT NULL, is_featured TINYINT(1) NOT NULL DEFAULT 0, sort INT NOT NULL DEFAULT 100,
     is_deleted TINYINT(1) NOT NULL DEFAULT 0, is_active TINYINT(1) NOT NULL DEFAULT 1, raw_json JSON NULL,
-    created_at DATETIME NULL, updated_at DATETIME NULL, UNIQUE KEY uq_item (app_slug, square_item_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8");
+    created_at DATETIME NULL, updated_at DATETIME NULL, UNIQUE KEY uq_item (app_slug, square_item_id)) ENGINE=InnoDB DEFAULT CHARSET=latin1");
   $pdo->exec("CREATE TABLE spd_square_product_variations (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, app_slug VARCHAR(50), square_item_id VARCHAR(64), square_variation_id VARCHAR(64),
     name VARCHAR(255), sku VARCHAR(100), upc VARCHAR(100), price_amount INT NULL, currency_code VARCHAR(3) NULL, sort_order INT,
     is_deleted TINYINT(1), is_active TINYINT(1), raw_json JSON NULL, created_at DATETIME, updated_at DATETIME,
-    UNIQUE KEY uq_var (app_slug, square_variation_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8");
+    UNIQUE KEY uq_var (app_slug, square_variation_id)) ENGINE=InnoDB DEFAULT CHARSET=latin1");
   $pdo->exec("CREATE TABLE spd_square_product_images (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, app_slug VARCHAR(50), square_item_id VARCHAR(64), square_image_id VARCHAR(64),
     image_url TEXT, alt_text VARCHAR(255), sort INT, is_primary TINYINT(1), raw_json JSON NULL, created_at DATETIME, updated_at DATETIME) ENGINE=InnoDB");
@@ -78,13 +78,17 @@ test("mysql: full sync after migration hides archived/removed items and records 
   $sq->putImage("IMG_1", "https://example.test/sea.jpg");
   $sq->putItem("ITEM_SEA8", "Sea moss 8oz \u{1F30A}", [["id" => "VAR_SEA8", "price" => 1500, "track" => true]], ["categories" => ["CAT_SEA"], "images" => ["IMG_1"]]);
   $sq->putItem("ITEM_ARCH", "Discontinued Tea", [["id" => "VAR_ARCH", "price" => 900]], ["archived" => true]);
+  // Production names that failed on the latin1 column (issue #23 first sync).
+  $sq->putItem("ITEM_SPARK", "\u{2728} Golden Veil Balm", [["id" => "VAR_SPARK", "name" => "\u{2600}\u{FE0F} Sunset Kiss", "price" => 3000]]);
   $sq->inventory["VAR_SEA8"] = 3;
   [$runner, $repo] = make_runner($pdo, $sq);
 
   $res = $runner->fullSync("schedule");
   assert_same("success", $res["status"], (string)($res["error"] ?? ""));
   $active = $pdo->query("SELECT square_item_id FROM spd_square_products WHERE is_active = 1 AND is_deleted = 0 ORDER BY square_item_id")->fetchAll(PDO::FETCH_COLUMN);
-  assert_same(["ITEM_SEA8"], $active, "archived item hidden, legacy item no longer in Square marked deleted");
+  assert_same(["ITEM_SEA8", "ITEM_SPARK"], $active, "archived item hidden, legacy item no longer in Square marked deleted");
+  assert_same("Golden Veil Balm", $pdo->query("SELECT name FROM spd_square_products WHERE square_item_id = 'ITEM_SPARK'")->fetchColumn());
+  assert_same("Sunset Kiss", $pdo->query("SELECT name FROM spd_square_product_variations WHERE square_variation_id = 'VAR_SPARK'")->fetchColumn());
   assert_same("Sea moss 8oz", $pdo->query("SELECT name FROM spd_square_products WHERE square_item_id = 'ITEM_SEA8'")->fetchColumn(), "emoji stripped for utf8 column");
   assert_same("3.0000", (string)$pdo->query("SELECT inventory_quantity FROM spd_square_product_variations WHERE square_variation_id = 'VAR_SEA8'")->fetchColumn());
   assert_same("success", $repo->getState(APP)["last_status"]);

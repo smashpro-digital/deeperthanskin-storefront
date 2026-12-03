@@ -37,6 +37,24 @@ final class CatalogMapper
     return $clean !== "" ? $clean : null;
   }
 
+  /**
+   * Names as the legacy storefront stored them: symbols/emoji removed and
+   * transliterated to ASCII. Production name columns are latin1, which
+   * rejects characters such as U+2728 (sparkles) and U+2600 (sun).
+   */
+  public static function dbName(?string $value): ?string
+  {
+    $clean = self::dbText($value);
+    if ($clean === null) return null;
+    $noSymbols = preg_replace('/[\p{So}\x{FE0F}\x{200D}]/u', '', $clean);
+    if (is_string($noSymbols)) $clean = $noSymbols;
+    $ascii = @iconv("UTF-8", "ASCII//TRANSLIT//IGNORE", $clean);
+    if (is_string($ascii) && trim($ascii) !== "") $clean = $ascii;
+    $clean = (string)preg_replace('/[^\x20-\x7E]/', '', $clean);
+    $clean = trim((string)preg_replace('/\s+/', ' ', $clean));
+    return $clean !== "" ? $clean : null;
+  }
+
   public static function isPresentAtLocation(array $obj, ?string $locationId): bool
   {
     if ($locationId === null || $locationId === "") return true;
@@ -59,7 +77,7 @@ final class CatalogMapper
     if ($itemId === "") return null;
 
     $data = is_array($obj["item_data"] ?? null) ? $obj["item_data"] : [];
-    $name = self::dbText(isset($data["name"]) ? (string)$data["name"] : null);
+    $name = self::dbName(isset($data["name"]) ? (string)$data["name"] : null);
     $description = self::dbText(isset($data["description"]) ? (string)$data["description"] : null);
 
     $isDeleted = !empty($obj["is_deleted"]);
@@ -156,7 +174,7 @@ final class CatalogMapper
 
     return [
       "square_variation_id" => $id,
-      "name" => self::dbText(isset($vd["name"]) ? (string)$vd["name"] : null),
+      "name" => self::dbName(isset($vd["name"]) ? (string)$vd["name"] : null),
       "sku" => self::dbText(isset($vd["sku"]) ? (string)$vd["sku"] : null),
       "upc" => self::dbText(isset($vd["upc"]) ? (string)$vd["upc"] : null),
       "price_amount" => $hasPrice ? (int)$amount : null,
@@ -196,7 +214,7 @@ final class CatalogMapper
     $id = trim((string)($obj["id"] ?? ""));
     $url = trim((string)($obj["image_data"]["url"] ?? ""));
     if ($id === "" || $url === "") return null;
-    $caption = self::dbText(isset($obj["image_data"]["caption"]) ? (string)$obj["image_data"]["caption"] : null);
+    $caption = self::dbName(isset($obj["image_data"]["caption"]) ? (string)$obj["image_data"]["caption"] : null);
     return ["id" => $id, "url" => $url, "caption" => $caption, "raw_json" => (string)json_encode($obj, JSON_UNESCAPED_SLASHES)];
   }
 

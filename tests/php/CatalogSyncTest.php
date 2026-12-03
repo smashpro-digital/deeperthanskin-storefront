@@ -444,3 +444,11 @@ test("sync settings can come from the server-only config.php", function () {
   assert_same("from-env", square_sync_env("test-shop", "SYNC_TOKEN"), "environment wins");
   putenv("COMMERCE_TEST_SHOP_SYNC_TOKEN");
 });
+
+test("names are stored as ASCII like the legacy sync (latin1 name columns)", function () {
+  assert_same("Golden Veil Balm", CatalogMapper::dbName("\u{2728} Golden Veil Balm"));
+  assert_same("Sunrise Tonic", CatalogMapper::dbName("\u{2600}\u{FE0F} Sunrise Tonic"));
+  assert_same("Creme Brulee Butter", CatalogMapper::dbName("Cr\u{E8}me Br\u{FB}l\u{E9}e Butter"));
+  assert_same("4 for $30", CatalogMapper::dbName("4 for $30"));
+  assert_same(null, CatalogMapper::dbName("\u{2728}"));
+});

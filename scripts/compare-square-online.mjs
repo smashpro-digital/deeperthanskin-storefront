@@ -157,6 +157,7 @@ for (const p of [...sf.values()].sort((a, b) => a.name.localeCompare(b.name))) {
 const missing = [...squareNames.entries()].filter(([k]) => !sf.has(k)).map(([, v]) => v);
 const extra = [...sf.entries()].filter(([k]) => !squareNames.has(k)).map(([, v]) => v);
 
+console.log(`\n=== SUMMARY === square_online=${squareNames.size} storefront=${sf.size}`);
 console.log("\n=== DIFF ===");
 console.log(`ON SQUARE ONLINE BUT MISSING FROM STOREFRONT (${missing.length}):`);
 for (const p of missing) console.log(`  - ${p.name}${p.categories?.length ? " [" + p.categories.join(", ") + "]" : ""}`);
