@@ -387,6 +387,8 @@ test("location guard: a wrong location ID does not empty the storefront", functi
   assert_same("warning", $res["status"]);
   assert_true(!empty($res["stats"]["location_filter_ignored"]));
   assert_same(6, $res["stats"]["items_hidden_by_location"]);
+  assert_same("WRONG_LOC", $res["stats"]["configured_location_id"]);
+  assert_same(["REAL_ONLINE_LOC"], $res["stats"]["location_hidden_items"][0]["present_at_location_ids"]);
   assert_same(6, count(col($pdo, "SELECT id FROM spd_square_products WHERE is_active = 1")), "products stay visible");
 
   $res = $runner->fullSync("manual", ["allow_location_hiding" => true]);
