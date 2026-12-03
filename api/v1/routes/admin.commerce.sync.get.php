@@ -87,5 +87,16 @@ $http = $status === "failed" ? 502 : 200;
 http_response_code($http);
 header("Cache-Control: no-store");
 if ($migration !== null) $result["migration"] = $migration;
+
+// customers=1: also add new consented website signups to Square (counts only).
+if ((string)($_GET["customers"] ?? "") === "1") {
+  require_once __DIR__ . "/../../lib/customer_reconcile/CustomerImporter.php";
+  try {
+    $importer = new CustomerImporter(db(), SquareApiClient::fromCommerceConfig($cfg), $appSlug, square_sync_env($appSlug, "CUSTOMER_GROUP_ID"));
+    $result["customers"] = $importer->run((new CustomerSources())->loadLocal(db(), $appSlug), ["mode" => "auto"]);
+  } catch (Throwable $e) {
+    $result["customers"] = ["ok" => false, "error" => "customer sync failed"];
+  }
+}
 echo json_encode(array_merge(["ok" => $status !== "failed", "app_slug" => $appSlug], $result), JSON_UNESCAPED_SLASHES);
 exit;

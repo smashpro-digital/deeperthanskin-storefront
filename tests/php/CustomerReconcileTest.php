@@ -92,3 +92,42 @@ test("masking never reveals the full address", function () {
   assert_same("a***@e***.test", CustomerReconciler::mask("alpha@example.test"));
   assert_true(!str_contains(CustomerReconciler::mask("alpha@example.test"), "lpha"));
 });
+
+require_once __DIR__ . "/../../api/lib/customer_reconcile/CustomerSources.php";
+
+test("customer sources: loads waitlist + legacy rows per app; a missing table is a note, not a failure", function () {
+  $pdo = new PDO("sqlite::memory:");
+  $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+  $pdo->exec("CREATE TABLE spd_waitlist (app_slug TEXT, email TEXT, consent INT, first_name TEXT, last_name TEXT, phone TEXT, source TEXT, created_at TEXT)");
+  $pdo->exec("INSERT INTO spd_waitlist VALUES ('shop','a@example.test',1,'A',NULL,NULL,'signup','2026-01-01'),('other','x@example.test',1,NULL,NULL,NULL,'signup','2026-01-01')");
+  $loader = new CustomerSources();
+  $src = $loader->loadLocal($pdo, "shop");
+  assert_same(1, count($src["spd_waitlist"]), "only this app's rows");
+  assert_same([], $src["legacy_spd_users"]);
+  assert_same(1, count($loader->notes), "missing legacy tables reported as a note");
+  assert_true(!str_contains(implode(" ", $loader->notes), "@"), "notes contain no addresses");
+});
+
+test("customer sources: reads every page of the Square Customer Directory", function () {
+  $pages = [
+    ["customers" => [["id" => "C1", "email_address" => "a@example.test"]], "cursor" => "p2"],
+    ["customers" => [["id" => "C2", "email_address" => "b@example.test"]]],
+  ];
+  $calls = 0;
+  $transport = function () use (&$pages, &$calls) {
+    return ["status" => 200, "body" => json_encode($pages[$calls++]), "headers" => [], "error" => null];
+  };
+  $client = new SquareApiClient("production", "synthetic", null, $transport, static function () {}, 2, 0);
+  assert_same(["C1", "C2"], array_column(CustomerSources::squareCustomers($client), "id"));
+});
+
+test("dry-run output is aggregate only: no email address appears in summary or counts", function () {
+  $r = CustomerReconciler::reconcile(synthetic_sources(), synthetic_square());
+  $payload = json_encode([
+    "summary" => $r["summary"],
+    "a" => count(CustomerReconciler::importCandidates($r["records"])),
+    "b" => count(CustomerReconciler::importCandidates($r["records"], true)),
+  ]);
+  assert_true(!str_contains($payload, "@"), "no addresses in the endpoint payload");
+  assert_true(!str_contains($payload, "Alpha"), "no names in the endpoint payload");
+});

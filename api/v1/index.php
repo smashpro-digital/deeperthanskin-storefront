@@ -265,6 +265,20 @@ if ($sub === "/public/commerce/sync-status" && $method === "GET") {
   exit;
 }
 
+if ($sub === "/admin/commerce/customer-sync" && $method === "POST") {
+  header("X-Route: admin.customer.sync");
+  header("X-Correlation-Id: " . $correlationId);
+  require __DIR__ . "/routes/commerce.customer-sync.php";
+  exit;
+}
+
+if ($sub === "/admin/commerce/customer-reconcile" && ($method === "GET" || $method === "POST")) {
+  header("X-Route: admin.customer.reconcile");
+  header("X-Correlation-Id: " . $correlationId);
+  require __DIR__ . "/routes/commerce.customer-reconcile.php";
+  exit;
+}
+
 if ($sub === "/admin/commerce/sync" && ($method === "GET" || $method === "POST")) {
   header("X-Route: admin.commerce.sync");
   header("X-Correlation-Id: " . $correlationId);

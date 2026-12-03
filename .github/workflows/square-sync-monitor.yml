@@ -1,14 +1,15 @@
 name: Square catalog sync (scheduled reconciliation + alerts)
 
 # Backup scheduler and alerting for the Square -> storefront sync.
-# The primary schedule is the hosting cron (api/cli/square-catalog-sync.php);
+# Runs the Square catalog sync and adds new website signups to Square
+# (customers=1). Works on its own, or as a backup to the hosting cron;
 # this workflow also triggers a reconciliation and opens a GitHub issue
 # (which emails repository watchers) when the sync is failing or stale.
 #
 # Enable after deployment by setting repository variable
 #   SQUARE_SYNC_MONITOR_ENABLED = true
 # and repository secret
-#   SQUARE_SYNC_TOKEN = the server's COMMERCE_<APP>_SYNC_TOKEN
+#   SQUARE_SYNC_TOKEN = the SYNC_TOKEN in the server config.php square_sync block
 # GitHub pauses scheduled workflows after 60 days without repository
 # activity; the hosting cron does not have that limitation.
 
@@ -50,7 +51,7 @@ jobs:
           set +e
           code=$(curl -sS -o sync.json -w '%{http_code}' --max-time 300 --retry 2 --retry-delay 20 \
             -X POST --data "" -H "X-Sync-Token: ${SYNC_TOKEN}" \
-            "${API_ROOT}?path=admin/commerce/sync&app_slug=${APP_SLUG}&trigger=schedule&allow_mass_removal=${ALLOW_MASS_REMOVAL}")
+            "${API_ROOT}?path=admin/commerce/sync&app_slug=${APP_SLUG}&trigger=schedule&customers=1&allow_mass_removal=${ALLOW_MASS_REMOVAL}")
           echo "http=$code" >> "$GITHUB_OUTPUT"
           # Print the summary without secrets or customer data (catalog stats only).
           jq '{status, run_id, error, stats: (.stats // {} | del(.warnings))}' sync.json 2>/dev/null || head -c 500 sync.json

@@ -85,7 +85,7 @@ GitHub repository settings:
    ```
    Check `status`, `items_fetched`, `items_upserted` and `hidden_reasons`. A large `not_at_location` count means the location ID is wrong. If `items_deleted` is withheld, review the list before confirming with `allow_mass_removal=1`.
 7. **Add the hosting cron** (cPanel → Cron Jobs):
-   `0,15,30,45 * * * * php /home/<account>/public_html/smashpro.app/api/cli/square-catalog-sync.php --app=deeper-than-skin`
+   `0,15,30,45 * * * * php /home/<account>/public_html/smashpro.app/api/cli/square-catalog-sync.php --app=deeper-than-skin --customers` (`--customers` also adds new consented website signups to Square)
 8. **Configure the Square webhook** (above). Then edit a test item's description in Square and confirm the change on the site within about a minute.
 9. **Merge the PR to `main`.** GitHub Pages deploys the frontend. Then set `SQUARE_SYNC_TOKEN` and `SQUARE_SYNC_MONITOR_ENABLED=true`.
 10. **Verify production:**

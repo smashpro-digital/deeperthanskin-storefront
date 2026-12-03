@@ -18,6 +18,26 @@ The signup forms send `consent=1` from a hidden field rather than a checkbox, so
 
 ## Procedure
 
+**Import into Square (approved backfill, then automatic):**
+```
+# one-time backfill: refused unless expected_count matches the current dry-run count
+curl -s -X POST --data "" -H "X-Sync-Token: <sync token>" \
+  "https://smashpro.app/api/v1/index.php?path=admin/commerce/customer-sync&app_slug=deeper-than-skin&mode=backfill&approved_by=<name>&expected_count=<n>"
+```
+- After the backfill, the 15-minute cron with `--customers` adds new consented signups automatically: at most 10 per run, withheld if more than 50 are waiting.
+- It only creates customers. It never edits or deletes anyone and never sets marketing preferences.
+- Every created Square customer id is logged in `spd_square_customer_sync_log` (email stored as a hash) for rollback. Responses are counts only.
+- Optional: set `CUSTOMER_GROUP_ID` in the `square_sync` block of `config.php` to add imported customers to a Square group, for example "Website signups".
+- The Square token needs `CUSTOMERS_READ` and `CUSTOMERS_WRITE`.
+
+**Quick dry run without SSH (counts only):**
+```
+curl -s -X POST --data "" -H "X-Sync-Token: <sync token>" \
+  "https://smashpro.app/api/v1/index.php?path=admin/commerce/customer-reconcile&app_slug=deeper-than-skin"
+```
+This is read-only and returns aggregate counts only: no addresses or names. It needs the Square token to have `CUSTOMERS_READ`. The detailed report and any import still use the CLI below.
+
+
 1. **Dry run** (read-only everywhere; on the API host):
    ```
    php api/cli/customer-email-reconcile.php --app=deeper-than-skin \
