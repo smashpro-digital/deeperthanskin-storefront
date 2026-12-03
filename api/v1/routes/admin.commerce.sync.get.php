@@ -18,6 +18,8 @@ declare(strict_types=1);
  *   trigger=schedule|manual       recorded in sync history (default manual)
  *   allow_mass_removal=1          confirm a large intentional catalog cleanup
  *   services=1                    also refresh the services mirror (legacy step)
+ *   migrate=1                     first back up the catalog tables (dated _bak_ copies)
+ *                                 and apply the additive schema change; safe to repeat
  *
  * Responses: 200 success / warning / skipped_locked, 502 failed, 401, 503.
  */
@@ -50,6 +52,20 @@ if ($provided === "" || !hash_equals($expected, $provided)) {
 $trigger = (string)($_GET["trigger"] ?? "manual");
 if (!in_array($trigger, ["schedule", "manual", "cron"], true)) $trigger = "manual";
 
+// ?migrate=1 (token-protected): back up the catalog tables and apply the
+// additive schema change before syncing. Safe to repeat.
+$migration = null;
+if ((string)($_GET["migrate"] ?? "") === "1") {
+  try {
+    $migration = (new CatalogRepository(db()))->applyMigrations();
+  } catch (Throwable $e) {
+    http_response_code(500);
+    header("Cache-Control: no-store");
+    echo json_encode(["ok" => false, "stage" => "migration", "error" => $e->getMessage()], JSON_UNESCAPED_SLASHES);
+    exit;
+  }
+}
+
 $result = square_sync_runner($appSlug, $cfg)->fullSync($trigger, [
   "allow_mass_removal" => ((string)($_GET["allow_mass_removal"] ?? "") === "1"),
   "allow_location_hiding" => ((string)($_GET["allow_location_hiding"] ?? "") === "1"),
@@ -70,5 +86,6 @@ $http = $status === "failed" ? 502 : 200;
 
 http_response_code($http);
 header("Cache-Control: no-store");
+if ($migration !== null) $result["migration"] = $migration;
 echo json_encode(array_merge(["ok" => $status !== "failed", "app_slug" => $appSlug], $result), JSON_UNESCAPED_SLASHES);
 exit;

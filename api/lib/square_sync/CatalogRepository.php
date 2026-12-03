@@ -62,6 +62,98 @@ final class CatalogRepository
     return $missing;
   }
 
+  /**
+   * MySQL/MariaDB only: back up the catalog tables, then apply the additive
+   * schema from sql/2026-12-02_square_catalog_sync.sql. Idempotent: existing
+   * backups, tables and columns are left as they are. Never drops or
+   * rewrites data. Called only from the token-protected sync endpoint
+   * (?migrate=1) or the CLI (--migrate).
+   *
+   * @return array{backups: array<string, array{created: bool, live_rows: int, backup_rows: int}>, created_tables: string[], added_columns: string[]}
+   */
+  public function applyMigrations(?string $backupSuffix = null): array
+  {
+    $driver = (string)$this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
+    if ($driver !== "mysql") {
+      throw new RuntimeException("applyMigrations supports MySQL/MariaDB only (driver: {$driver})");
+    }
+    $suffix = $backupSuffix ?? gmdate("Ymd", (int)($this->clock)());
+    if (!preg_match('/^[0-9]{8}$/', $suffix)) throw new InvalidArgumentException("Invalid backup suffix");
+
+    $tableExists = function (string $t): bool {
+      $s = $this->pdo->prepare("SELECT 1 FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?");
+      $s->execute([$t]);
+      return (bool)$s->fetchColumn();
+    };
+    $columnExists = function (string $t, string $c): bool {
+      $s = $this->pdo->prepare("SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?");
+      $s->execute([$t, $c]);
+      return (bool)$s->fetchColumn();
+    };
+    $count = fn(string $t): int => (int)$this->pdo->query("SELECT COUNT(*) FROM `{$t}`")->fetchColumn();
+
+    $report = ["backups" => [], "created_tables" => [], "added_columns" => []];
+
+    // 1. Backups (same database, dated copies).
+    foreach (["spd_square_products", "spd_square_product_variations", "spd_square_product_images",
+              "spd_square_product_categories", "spd_square_categories"] as $t) {
+      if (!$tableExists($t)) continue;
+      $bak = "{$t}_bak_{$suffix}";
+      $created = false;
+      if (!$tableExists($bak)) {
+        $this->pdo->exec("CREATE TABLE `{$bak}` AS SELECT * FROM `{$t}`");
+        $created = true;
+      }
+      $report["backups"][$t] = ["backup_table" => $bak, "created" => $created, "live_rows" => $count($t), "backup_rows" => $count($bak)];
+      if ($created && $report["backups"][$t]["live_rows"] !== $report["backups"][$t]["backup_rows"]) {
+        throw new RuntimeException("Backup row count mismatch for {$t}; migration stopped before any schema change.");
+      }
+    }
+
+    // 2. New tables.
+    $tables = [
+      "spd_square_sync_state" => "CREATE TABLE spd_square_sync_state (
+        app_slug VARCHAR(50) NOT NULL, last_success_at DATETIME NULL, last_attempt_at DATETIME NULL,
+        last_status VARCHAR(20) NULL, last_error TEXT NULL, consecutive_failures INT NOT NULL DEFAULT 0,
+        last_run_id BIGINT UNSIGNED NULL, lock_owner VARCHAR(32) NULL, locked_until DATETIME NULL,
+        resync_requested TINYINT(1) NOT NULL DEFAULT 0, PRIMARY KEY (app_slug)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+      "spd_square_sync_runs" => "CREATE TABLE spd_square_sync_runs (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, app_slug VARCHAR(50) NOT NULL, trigger_source VARCHAR(40) NOT NULL,
+        started_at DATETIME NOT NULL, finished_at DATETIME NULL, status VARCHAR(20) NOT NULL, stats_json TEXT NULL,
+        error TEXT NULL, PRIMARY KEY (id), KEY idx_sync_runs_app_started (app_slug, started_at)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+      "spd_square_webhook_events" => "CREATE TABLE spd_square_webhook_events (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, app_slug VARCHAR(50) NOT NULL, event_id VARCHAR(128) NOT NULL,
+        event_type VARCHAR(80) NOT NULL, signature_verified TINYINT(1) NOT NULL DEFAULT 0, received_at DATETIME NOT NULL,
+        processed_at DATETIME NULL, status VARCHAR(20) NOT NULL, attempts INT NOT NULL DEFAULT 0, error TEXT NULL,
+        payload_json MEDIUMTEXT NULL, PRIMARY KEY (id), UNIQUE KEY uq_webhook_event (app_slug, event_id),
+        KEY idx_webhook_status (app_slug, status, received_at)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+    ];
+    foreach ($tables as $t => $ddl) {
+      if ($tableExists($t)) continue;
+      $this->pdo->exec($ddl);
+      $report["created_tables"][] = $t;
+    }
+
+    // 3. New columns.
+    $columns = [
+      ["spd_square_products", "last_synced_at", "DATETIME NULL"],
+      ["spd_square_product_variations", "track_inventory", "TINYINT(1) NOT NULL DEFAULT 0"],
+      ["spd_square_product_variations", "sold_out", "TINYINT(1) NOT NULL DEFAULT 0"],
+      ["spd_square_product_variations", "inventory_quantity", "DECIMAL(14,4) NULL"],
+      ["spd_square_product_variations", "inventory_updated_at", "DATETIME NULL"],
+    ];
+    foreach ($columns as [$t, $c, $def]) {
+      if (!$tableExists($t) || $columnExists($t, $c)) continue;
+      $this->pdo->exec("ALTER TABLE `{$t}` ADD COLUMN `{$c}` {$def}");
+      $report["added_columns"][] = "{$t}.{$c}";
+    }
+
+    return $report;
+  }
+
   /* ---------------------------------------------------------------
      Locking + sync state
   --------------------------------------------------------------- */
