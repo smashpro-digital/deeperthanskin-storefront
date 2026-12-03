@@ -36,7 +36,7 @@ if (PHP_SAPI !== "cli") {
 require_once __DIR__ . "/../bootstrap/bootstrap.php";
 require_once __DIR__ . "/../bootstrap/commerce_tenant.php";
 require_once __DIR__ . "/../lib/square_sync/SquareApiClient.php";
-require_once __DIR__ . "/../lib/customer_reconcile/CustomerReconciler.php";
+require_once __DIR__ . "/../lib/customer_reconcile/CustomerSources.php";
 
 $opts = getopt("", ["app:", "report:", "csv:", "include-email-logs", "apply", "approved-by:", "backup-dir:", "group-id:", "include-without-consent"]);
 $app = trim((string)($opts["app"] ?? ""));
@@ -51,32 +51,9 @@ function private_path_ok(string $path): bool
 }
 
 /** @return array<int, array<string, mixed>> */
-function load_rows(PDO $pdo, string $sql, array $params): array
-{
-  try {
-    $s = $pdo->prepare($sql);
-    $s->execute($params);
-    return $s->fetchAll(PDO::FETCH_ASSOC);
-  } catch (Throwable $e) {
-    fwrite(STDERR, "note: source unavailable (" . substr($e->getMessage(), 0, 120) . ")\n");
-    return [];
-  }
-}
-
-$pdo = db();
-$sources = [];
-$sources["spd_waitlist"] = load_rows($pdo, "
-  SELECT email, consent, first_name, last_name, phone, source, created_at
-    FROM spd_waitlist WHERE app_slug = ?", [$app]);
-$sources["legacy_spd_users"] = load_rows($pdo, "
-  SELECT u.email, u.first_name, u.last_name, u.phone, a.created_at, NULL AS consent
-    FROM spd_users u JOIN spd_user_applications a ON a.user_id = u.id
-   WHERE a.app_slug = ?", [$app]);
-if (array_key_exists("include-email-logs", $opts)) {
-  $sources["waitlist_confirmation_email_logs"] = load_rows($pdo, "
-    SELECT to_email AS email, created_at, NULL AS consent
-      FROM spd_email_logs WHERE endpoint LIKE 'public.waitlist%' AND success = 1", []);
-}
+$loader = new CustomerSources();
+$sources = $loader->loadLocal(db(), $app, array_key_exists("include-email-logs", $opts));
+foreach ($loader->notes as $note) fwrite(STDERR, "note: {$note}\n");
 foreach ((array)($opts["csv"] ?? []) as $i => $csvPath) {
   $rows = [];
   if (($fh = @fopen((string)$csvPath, "r")) !== false) {
@@ -95,14 +72,7 @@ foreach ((array)($opts["csv"] ?? []) as $i => $csvPath) {
 // Square Customer Directory (read-only).
 $cfg = commerce_load_app_config($app);
 $square = SquareApiClient::fromCommerceConfig($cfg);
-$customers = [];
-$cursor = null;
-$pages = 0;
-do {
-  $resp = $square->request("GET", "customers?limit=100" . ($cursor ? "&cursor=" . rawurlencode($cursor) : ""));
-  foreach ((array)($resp["customers"] ?? []) as $c) $customers[] = $c;
-  $cursor = $resp["cursor"] ?? null;
-} while (is_string($cursor) && $cursor !== "" && ++$pages < 1000);
+$customers = CustomerSources::squareCustomers($square);
 
 $result = CustomerReconciler::reconcile($sources, $customers);
 $candidates = CustomerReconciler::importCandidates($result["records"], array_key_exists("include-without-consent", $opts));

@@ -18,6 +18,14 @@ The signup forms send `consent=1` from a hidden field rather than a checkbox, so
 
 ## Procedure
 
+**Quick dry run without SSH (counts only):**
+```
+curl -s -X POST --data "" -H "X-Sync-Token: <sync token>" \
+  "https://smashpro.app/api/v1/index.php?path=admin/commerce/customer-reconcile&app_slug=deeper-than-skin"
+```
+This is read-only and returns aggregate counts only: no addresses or names. It needs the Square token to have `CUSTOMERS_READ`. The detailed report and any import still use the CLI below.
+
+
 1. **Dry run** (read-only everywhere; on the API host):
    ```
    php api/cli/customer-email-reconcile.php --app=deeper-than-skin \
