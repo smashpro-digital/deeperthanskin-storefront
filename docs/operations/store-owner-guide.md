@@ -66,7 +66,7 @@ SmashPro Digital is also notified **automatically** if the sync stops working, u
 
 ## 6. Customer email list
 
-Website sign-ups (newsletter and waitlist forms) are stored securely by SmashPro Digital. They are **not** in your Square customer list until you approve an import. SmashPro Digital will send you a private summary and will only import records you approve. Nobody is ever subscribed to marketing emails without their consent.
+Website sign-ups (newsletter and waitlist forms) are added to your Square customer list automatically, usually within 30 minutes. Imported customers are not subscribed to marketing emails: until the forms have a real opt-in checkbox, don't send them marketing campaigns.
 
 ## 7. T-shirts printed and shipped by Printful
 
