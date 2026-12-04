@@ -66,4 +66,15 @@ SmashPro Digital is also notified **automatically** if the sync stops working, u
 
 ## 6. Customer email list
 
-Website sign-ups (newsletter and waitlist forms) are stored securely by SmashPro Digital. They are **not** in your Square customer list until you approve an import. SmashPro Digital will send you a private summary and will only import records you approve. Nobody is ever subscribed to marketing emails without their consent.
+Website sign-ups (newsletter and waitlist forms) are added to your Square customer list automatically, usually within 30 minutes. Imported customers are not subscribed to marketing emails: until the forms have a real opt-in checkbox, don't send them marketing campaigns.
+
+## 7. T-shirts printed and shipped by Printful
+
+1. Create a free Printful account. In Printful, go to **Stores → Choose platform → Square** and allow the connection.
+2. Design a shirt in Printful and click **Submit to store**. It appears in Square, then on the website automatically.
+3. In Square, put shirts in a category named **Apparel** (or T-Shirts, Shirts, Merch). This tells the website checkout to ask the customer for a shipping address.
+4. Make sure the shirt is available at the location the website sells from, like any other product.
+5. In Printful, add a billing card. When a shirt is ordered, Printful charges you for printing and shipping and sends it to your customer under your brand.
+6. To start, turn on **Settings → Store settings → Orders → Manually confirm all imported orders** in Printful, so you approve each order before it prints.
+
+Printful can take up to a day to see a new Square order. Click **Refresh data** in Printful to pull it in sooner. If an order has a shirt and sea moss gel, Printful ships the shirt and you ship the gel.

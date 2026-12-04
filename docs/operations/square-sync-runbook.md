@@ -43,6 +43,23 @@ On the API host (environment variables, or the `spd_commerce_apps` row where not
 
 The legacy prefix `SQUARE_APP_<APP>_` is also accepted.
 
+### T-shirts (Printful print-on-demand)
+
+Printful's Square integration imports an order only if it has a `reference_id` and a shipping address. The website checkout now:
+- gives every order a unique `reference_id` (`DTS-YYMMDD-XXXXXXXX`; Printful shows this as the order number);
+- asks for a shipping address **only** when the cart contains an item from a ship category, so sea moss checkouts are unchanged.
+
+Optional settings (environment or the `square_sync` block of `config.php`):
+
+| Name | Purpose |
+|---|---|
+| `SHIP_CATEGORIES` | Comma list of Square category names that need shipping. Default: Apparel, T-Shirts, T-Shirt, Tees, Shirts, Merch, Merchandise |
+| `SHIPPING_FEE_CENTS` | Flat shipping fee for carts that ship, e.g. `599`. Unset means no fee |
+| `SHIPPING_FEE_NAME` | Label at checkout. Default `Shipping` |
+
+Printful checks Square for new orders periodically (up to 24 hours; "Refresh data" in Printful speeds it up).
+
+
 GitHub repository settings:
 
 | Name | Type | Purpose |
