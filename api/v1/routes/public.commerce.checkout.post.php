@@ -8,6 +8,8 @@ error_reporting(E_ALL);
 require_once __DIR__ . "/../../bootstrap/bootstrap.php";
 require_once __DIR__ . "/../../bootstrap/commerce_tenant.php";
 require_once __DIR__ . "/../../bootstrap/square.php";
+require_once __DIR__ . "/../../lib/square_sync/factory.php";
+require_once __DIR__ . "/../../lib/square_sync/CheckoutShipping.php";
 
 if (!headers_sent()) {
   header("Content-Type: application/json; charset=utf-8");
@@ -307,6 +309,27 @@ try {
       'redirect_url' => $redirectUrl,
     ];
   }
+
+  // Print-on-demand (Printful) support: every order gets a reference_id, and
+  // carts with apparel ask for a shipping address. If the catalog lookup
+  // fails, ask for the address anyway so a shirt order is never unshippable.
+  $needsShipping = true;
+  try {
+    $needsShipping = CheckoutShipping::cartNeedsShipping(
+      db(),
+      $appSlug,
+      array_column($lineItems, 'catalog_object_id'),
+      CheckoutShipping::categories(square_sync_env($appSlug, 'SHIP_CATEGORIES'))
+    );
+  } catch (Throwable $e) {
+    checkout_debug_log(['stage' => 'shipping_lookup_failed', 'error' => $e->getMessage()]);
+  }
+  $paymentLinkPayload = CheckoutShipping::apply(
+    $paymentLinkPayload,
+    $needsShipping,
+    (int)square_sync_env($appSlug, 'SHIPPING_FEE_CENTS'),
+    square_sync_env($appSlug, 'SHIPPING_FEE_NAME') ?: 'Shipping'
+  );
 
   checkout_debug_log([
     'stage' => 'payment_links_request_prepared',
