@@ -61,7 +61,7 @@ jobs:
           if [ "$code" = "406" ]; then
             # Diagnose without the token: 401 means the firewall objects to the
             # token value; 406 means it blocks this runner or request shape.
-            probe=$(curl -s -o /dev/null -w '%{http_code}' -A "$UA" -H "Accept: application/json" -H "X-Sync-Token: probe" "$URL")
+            probe=$(curl -s --max-time 20 -o /dev/null -w '%{http_code}' -A "$UA" -H "Accept: application/json" -H "X-Sync-Token: probe" "$URL")
             echo "406 from server; token-free probe returned $probe"
           fi
           echo "http=$code" >> "$GITHUB_OUTPUT"
