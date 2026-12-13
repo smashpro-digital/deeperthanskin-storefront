@@ -57,6 +57,7 @@ set ftp:ssl-allow true
 set ssl:verify-certificate no
 mirror -R -v $DELETE_FLAG \
   --exclude-glob .git* \
+  --exclude "^[.]htaccess$" \
   --exclude-glob "*.log" \
   --exclude-glob ".env*" \
   --exclude-glob "*debug*.log" \

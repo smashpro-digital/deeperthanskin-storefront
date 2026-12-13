@@ -42,10 +42,11 @@ fi
 
 DELETE_FLAG=""
 if [ "${1:-}" = "--delete" ]; then
-  DELETE_FLAG="--delete"
+  echo "--delete is not available: other projects keep files in the same server folder." >&2
+  exit 2
 elif [ "${1:-}" != "" ]; then
   echo "Unknown option: $1" >&2
-  echo "Usage: $0 [--delete]" >&2
+  echo "Usage: $0" >&2
   exit 2
 fi
 
@@ -57,6 +58,7 @@ set ftp:ssl-allow true
 set ssl:verify-certificate no
 mirror -R -v $DELETE_FLAG \
   --exclude-glob .git* \
+  --exclude "^v1/(routes/)?[.]htaccess$" \
   --exclude-glob ".github*" \
   --exclude-glob "node_modules*" \
   --exclude-glob ".env*" \
