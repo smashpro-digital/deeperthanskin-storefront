@@ -102,11 +102,9 @@ Credentials are loaded from a local `.env.ftp` file and must never be committed.
    npm run deploy:api-routes
    ```
 
-   Only use remote deletion intentionally:
-
-   ```bash
-   npm run deploy:api-routes -- --delete
-   ```
+   The scripts cannot delete remote files, because other projects keep files in
+   the same folders. Remove an old route file by hand, by name. Server `.htaccess`
+   files in `api/v1` are managed on the server and are not uploaded.
 
 4. Deploy the full `api/` folder when router/bootstrap files changed.
 
@@ -114,7 +112,7 @@ Credentials are loaded from a local `.env.ftp` file and must never be committed.
    npm run deploy:api
    ```
 
-   Full API deploys also avoid deletion unless `--delete` is explicitly passed.
+   Full API deploys never delete remote files either.
    The scripts exclude `.env*`, config files, logs, tests, SQL, README/scratch
    files, `.git`, `.github`, and `node_modules`.
 
