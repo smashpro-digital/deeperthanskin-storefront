@@ -40,7 +40,6 @@ if ! command -v lftp >/dev/null 2>&1; then
   exit 127
 fi
 
-DELETE_FLAG=""
 if [ "${1:-}" = "--delete" ]; then
   echo "--delete is not available: other projects keep files in the same server folder." >&2
   exit 2
@@ -56,7 +55,7 @@ REMOTE_DIR="$FTP_REMOTE_ROOT/api"
 lftp -u "$FTP_USER","$FTP_PASS" -p "$FTP_PORT" "$FTP_HOST" <<EOF
 set ftp:ssl-allow true
 set ssl:verify-certificate no
-mirror -R -v $DELETE_FLAG \
+mirror -R -v \
   --exclude-glob .git* \
   --exclude "^v1/(routes/)?[.]htaccess$" \
   --exclude-glob ".github*" \

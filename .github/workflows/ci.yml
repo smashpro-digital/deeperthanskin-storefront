@@ -16,6 +16,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Deploy scripts keep the files of other projects
+        run: bash tests/deploy-scripts.test.sh
+
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
         with:

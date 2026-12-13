@@ -40,12 +40,12 @@ if ! command -v lftp >/dev/null 2>&1; then
   exit 127
 fi
 
-DELETE_FLAG=""
 if [ "${1:-}" = "--delete" ]; then
-  DELETE_FLAG="--delete"
+  echo "--delete is not available: other projects keep files in the same server folder." >&2
+  exit 2
 elif [ "${1:-}" != "" ]; then
   echo "Unknown option: $1" >&2
-  echo "Usage: $0 [--delete]" >&2
+  echo "Usage: $0" >&2
   exit 2
 fi
 
@@ -55,7 +55,7 @@ REMOTE_DIR="$FTP_REMOTE_ROOT/api/v1/routes"
 lftp -u "$FTP_USER","$FTP_PASS" -p "$FTP_PORT" "$FTP_HOST" <<EOF
 set ftp:ssl-allow true
 set ssl:verify-certificate no
-mirror -R -v $DELETE_FLAG \
+mirror -R -v \
   --exclude-glob .git* \
   --exclude "^[.]htaccess$" \
   --exclude-glob "*.log" \
