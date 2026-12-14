@@ -75,23 +75,24 @@ Updates go live automatically on commit.
 
 ### API Deploy Workflow
 
-FileZilla remains a safe manual backup, but API deploys can be run from scripts.
+API files are transferred over SFTP only. The scripts check the server against the key in
+`scripts/api-host-key` before they send the password, and stop if it differs.
+For a manual transfer, set FileZilla to SFTP on port 2222, never FTP.
 Credentials are loaded from a local `.env.ftp` file and must never be committed.
 
-1. Install `lftp`.
+1. Install `lftp` and `ssh`.
    - Git Bash/MSYS2: install the `lftp` package through MSYS2.
    - WSL Ubuntu: `sudo apt update && sudo apt install lftp`.
    - macOS: `brew install lftp`.
    - On this Windows workstation, MSYS2 is installed at `C:\msys64` and the npm
      scripts call `C:\msys64\usr\bin\bash.exe` directly.
 
-2. Create local FTP credentials in `.env.ftp`.
+2. Create local credentials in `.env.ftp`. An `FTP_PORT` line from an older copy is ignored.
 
    ```bash
    FTP_HOST=your-host
    FTP_USER=your-user
    FTP_PASS=your-password
-   FTP_PORT=21
    FTP_REMOTE_ROOT=/public_html/smashpro.app
    ```
 
@@ -134,7 +135,7 @@ Credentials are loaded from a local `.env.ftp` file and must never be committed.
    }
    ```
 
-Frontend files do not deploy through FTP; the storefront still deploys through
+Frontend files do not deploy through these scripts; the storefront still deploys through
 the normal GitHub Pages build from `main`. Keep `.vscode/sftp.json` local only.
 
 ---
