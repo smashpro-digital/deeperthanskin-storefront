@@ -8,7 +8,7 @@ Owner-facing guide: [store-owner-guide.md](store-owner-guide.md).
 ```
 Square catalog/inventory ──webhook (HMAC)──►  /public/commerce/square/webhook ─┐
 Hosting cron (15 min)  ──► api/cli/square-catalog-sync.php ───────────────────┼─► CatalogSyncRunner ─► MySQL mirror (spd_square_*)
-GitHub Actions (30 min) ─► /admin/commerce/sync (X-Sync-Token) ───────────────┘                         │
+GitHub Actions (backup) ─► /admin/commerce/sync (X-Sync-Token) ───────────────┘                         │
                                                                                                          ▼
 GitHub Pages (static Astro) ◄── browser fetches /public/commerce/products ◄─────────────────────────── PHP API
 ```
@@ -22,8 +22,10 @@ GitHub Pages (static Astro) ◄── browser fetches /public/commerce/products 
 |---|---|---|
 | Square webhook | real time | free |
 | Hosting cron (primary schedule) | 15 min | free (existing host) |
-| GitHub Actions monitor | 30 min | free (public repo) |
+| GitHub Actions monitor | 30 min requested; GitHub started it 1–4 times a day in December 2026 | free (public repo) |
 | Pages rebuild | daily + on push | free |
+
+**The hosting cron is required.** GitHub delays and skips scheduled runs, so the monitor alone leaves up to 18 hours between syncs.
 
 A full sync makes roughly `ceil(objects / 100)` catalog calls plus one inventory call per 100 tracked variations. For this catalog that is about 2–5 calls per run, or roughly 500 calls a day, far below Square's limits. No paid services were added.
 
@@ -116,7 +118,7 @@ GitHub repository settings:
 
 - `GET …?path=public/commerce/sync-status&app_slug=deeper-than-skin` is public and returns no secrets or PII. `health` is one of `healthy`, `degraded`, `stale` (no success in 60 min), `failing` (3+ failed runs) or `never_synced`.
 - History is in the `spd_square_sync_runs` table (stats JSON per run). Webhook audit is in `spd_square_webhook_events`.
-- **Alerts:** the GitHub monitor opens a `square-sync-alert` issue, which emails watchers, and closes it automatically when the sync recovers.
+- **Alerts:** the GitHub monitor opens a `square-sync-alert` issue, which emails watchers, and closes it automatically when the sync recovers. It checks the health right after its own sync, so it does not notice a missing hosting cron.
 
 ## Manual sync fallback
 
@@ -140,6 +142,7 @@ Use any of these:
 | Items hidden with `no_fixed_price` | Variable-price items cannot be sold online. The owner sets a price |
 | Webhook returns 503 | Signature key or URL not configured |
 | Webhook returns 401 | `COMMERCE_<APP>_WEBHOOK_URL` does not exactly match Square's URL, or wrong key |
+| `health` is `stale` but `last_status` is `success` | The hosting cron is missing or not running ("Deploy", step 7). In `spd_square_sync_runs`, its runs have the trigger `cron`; GitHub's have `schedule` |
 | Monitor workflow stopped running | GitHub pauses schedules after 60 days without repo activity. Re-enable it. The hosting cron is unaffected |
 
 ## Rollback
